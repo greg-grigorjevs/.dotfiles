@@ -2,9 +2,11 @@
 set -euo pipefail
 
 usage() {
-  printf 'Usage: zbx-worktree [branch-name]\n' >&2
-  printf '       zbx-worktree  # pick one of your assigned ZBX tickets\n' >&2
-  printf '       zbx-worktree -a|--all  # set up all affected versions of the current ticket\n' >&2
+  printf 'Usage: zbx-worktree [ticket-key|ticket-url|branch-name]\n' >&2
+  printf '       zbx-worktree ZBX-25428  # select versions for this ticket\n' >&2
+  printf '       zbx-worktree https://support.zabbix.com/browse/ZBX-25428\n' >&2
+  printf '       zbx-worktree  # pick one of your assigned ZBX or ZBXNEXT tickets\n' >&2
+  printf '       zbx-worktree -a|--all  # set up all affected/fix versions of the current ticket\n' >&2
   printf 'Runs from any directory; override the Zabbix checkout with ZBX_WORKTREE_REPO.\n' >&2
 }
 
@@ -141,7 +143,7 @@ select_assigned_ticket() {
   unset jira_token
   chmod 600 "$jira_curl_config" || die 'could not secure the temporary Jira curl config'
 
-  jql='project = ZBX AND assignee = currentUser() ORDER BY updated DESC'
+  jql='project IN (ZBX, ZBXNEXT) AND assignee = currentUser() ORDER BY updated DESC'
   if [[ -n "$current_issue" ]]; then
     jql="key = $current_issue"
   fi
@@ -150,10 +152,10 @@ select_assigned_ticket() {
   all_issues='[]'
 
   while :; do
-    # Jira REST's `versions` field is the Affects Version/s field.
+    # Jira REST exposes Affects Version/s as `versions` and Fix Version/s as `fixVersions`.
     if ! page=$(curl --config "$jira_curl_config" --fail --silent --show-error --get \
       --data-urlencode "jql=$jql" \
-      --data-urlencode 'fields=summary,issuetype,versions' \
+      --data-urlencode 'fields=summary,issuetype,versions,fixVersions' \
       --data-urlencode "startAt=$start_at" \
       --data-urlencode 'maxResults=100' \
       "$jira_url/rest/api/2/search"); then
@@ -181,14 +183,14 @@ select_assigned_ticket() {
   tickets_json=$(jq -cn --argjson issues "$all_issues" '{issues: $issues}')
   if [[ $(jq -r '.issues | length' <<< "$tickets_json") -eq 0 ]]; then
     [[ -z "$current_issue" ]] || die "Jira ticket not found: $current_issue"
-    die "no assigned ZBX tickets found for '$jira_user' (check the Jira Keychain token and account)"
+    die "no assigned ZBX or ZBXNEXT tickets found for '$jira_user' (check the Jira Keychain token and account)"
   fi
 
   if [[ -n "$current_issue" ]]; then
     issue_key=$current_issue
   else
     issue_options=$(jq -r '.issues[] | [.key, (.fields.summary // ""), (.fields.issuetype.name // "Unknown type")] | @tsv' <<< "$tickets_json")
-    if ! selected_issue=$(printf '%s\n' "$issue_options" | fzf --delimiter=$'\t' --with-nth=1,2,3 --prompt='Assigned ZBX ticket> '); then
+    if ! selected_issue=$(printf '%s\n' "$issue_options" | fzf --delimiter=$'\t' --with-nth=1,2,3 --prompt='Assigned Zabbix ticket> '); then
       exit 0
     fi
     issue_key=${selected_issue%%$'\t'*}
@@ -197,23 +199,29 @@ select_assigned_ticket() {
     || die "could not read selected Jira ticket: $issue_key"
   issue_type=$(jq -r '.fields.issuetype.name // ""' <<< "$issue_json")
 
-  if [[ "$issue_type" == 'Problem report' ]]; then
-    versions_json=$(jq -c '[.fields.versions[]?.name // empty]' <<< "$issue_json")
+  if [[ "$issue_type" == 'Problem report' || "$issue_type" == 'Incident report' ]]; then
+    versions_json=$(jq -c '
+      [.fields | (.versions[]?, .fixVersions[]?) | .name // empty]
+      | map(if test("^[0-9]+\\.[0-9]+([.-]|[[:space:]]|$)")
+          then capture("^(?<series>[0-9]+\\.[0-9]+)").series else . end)
+      | unique
+    ' <<< "$issue_json")
     version_count=$(jq -r 'length' <<< "$versions_json")
     if (( version_count == 0 )); then
-      die "$issue_key is a Problem report but has no Affected Version/s"
+      die "$issue_key ($issue_type) has no Affected Version/s or Fix Version/s"
     elif [[ "$all_versions" == true ]]; then
       selected_version=All
     elif (( version_count == 1 )); then
       selected_version=$(jq -r '.[0]' <<< "$versions_json")
     else
+      command -v fzf >/dev/null 2>&1 || die 'fzf is required to select Jira ticket versions'
       version_options=$(jq -r '.[]' <<< "$versions_json")
-      if ! selected_version=$(printf 'All\n%s\n' "$version_options" | fzf --prompt='Affected Version/s> '); then
+      if ! selected_version=$(printf 'All\n%s\n' "$version_options" | fzf --multi --header='Tab: select versions; Enter: confirm' --prompt='Affected / Fix Version/s> '); then
         exit 0
       fi
     fi
 
-    if [[ "$selected_version" == All ]]; then
+    if grep -Fxq All <<< "$selected_version"; then
       selecting_all=true
       version_options=$(jq -r '.[]' <<< "$versions_json")
     else
@@ -225,13 +233,13 @@ select_assigned_ticket() {
         branch="$issue_key-$release_suffix"
         queue_worktree
       elif [[ "$selecting_all" == true ]]; then
-        printf "Skipping unsupported Affected Version/s value '%s' on %s\n" "$selected_version" "$issue_key"
+        printf "Skipping unsupported Affected / Fix Version/s value '%s' on %s\n" "$selected_version" "$issue_key"
       else
-        die "unsupported Affected Version/s value '$selected_version' on $issue_key"
+        die "unsupported Affected / Fix Version/s value '$selected_version' on $issue_key"
       fi
     done <<< "$version_options"
     if (( target_count == 0 )); then
-      printf 'No supported Affected Version/s on %s; no worktrees to set up\n' "$issue_key"
+      printf 'No supported Affected / Fix Version/s on %s; no worktrees to set up\n' "$issue_key"
       exit 0
     fi
   else
@@ -261,13 +269,25 @@ case "${1:-}" in
     all_versions=true
     current_branch=$(git branch --show-current 2>/dev/null) \
       || die 'run --all from inside a Zabbix ticket worktree'
-    if [[ "$current_branch" =~ ^(ZBX-[0-9]+)(-[0-9]+\.[0-9]+)?$ ]]; then
+    if [[ "$current_branch" =~ ^(ZBX-[0-9]+|ZBXNEXT-[0-9]+)(-[0-9]+\.[0-9]+)?$ ]]; then
       current_issue=${BASH_REMATCH[1]}
     else
-      die "could not find a ZBX issue key in the current branch: $current_branch"
+      die "could not find a ZBX or ZBXNEXT issue key in the current branch: $current_branch"
     fi
     ;;
   -*) usage; exit 2 ;;
+  ZBX-*|ZBXNEXT-*)
+    if [[ "$1" =~ ^(ZBX-[0-9]+|ZBXNEXT-[0-9]+)$ ]]; then
+      current_issue=$1
+    fi
+    ;;
+  http://*|https://*)
+    if [[ "$1" =~ ^https?://[^/?#]+/browse/(ZBX-[0-9]+|ZBXNEXT-[0-9]+)/?([?#].*)?$ ]]; then
+      current_issue=${BASH_REMATCH[1]}
+    else
+      die "invalid Jira ticket URL: $1"
+    fi
+    ;;
 esac
 
 versions_config="${XDG_CONFIG_HOME:-$HOME/.config}/zabbix/versions.conf"
@@ -276,7 +296,7 @@ source "$versions_config"
 
 resolve_repo_root
 
-if [[ $# -eq 0 || "$all_versions" == true ]]; then
+if [[ $# -eq 0 || -n "$current_issue" ]]; then
   select_assigned_ticket
 else
   branch=$1
