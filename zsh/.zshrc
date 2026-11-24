@@ -109,6 +109,97 @@ function tcd() {
   fi
 }
 
+function rename-worktree() {
+  emulate -L zsh
+  local name prefix='' suffix='' root current relative destination branch
+  local rename_branch=0
+
+  if [[ $# == 0 || $1 == --help || $1 == -h ]]; then
+    print 'Usage: rename-worktree [--branch] <new-name>'
+    print '       rename-worktree [--branch] [--prefix <text>] [--suffix <text>]'
+    print '       --affix is an alias for --suffix.'
+    print '       --branch also renames the local branch to the resulting directory name.'
+    [[ $# != 0 ]]
+    return
+  fi
+
+  while (( $# )); do
+      case $1 in
+        --branch)
+          rename_branch=1
+          shift
+          ;;
+        --prefix|--suffix|--affix)
+          if (( $# < 2 )); then
+            print -u2 -- "rename-worktree: missing value for $1"
+            return 2
+          fi
+          if [[ $1 == --prefix ]]; then
+            prefix=$2
+          else
+            suffix=$2
+          fi
+          shift 2
+          ;;
+        *)
+          if [[ $1 == -* || -n $name ]]; then
+            print -u2 -- "rename-worktree: unexpected argument: $1"
+            return 2
+          fi
+          name=$1
+          shift
+          ;;
+      esac
+  done
+
+  if [[ -n $name && ( -n $prefix || -n $suffix ) ]]; then
+    print -u2 'rename-worktree: use either a new name or prefix/suffix options'
+    return 2
+  fi
+
+  root=$(git rev-parse --show-toplevel) || return
+  root=${root:A}
+  if [[ ! -f $root/.git ]]; then
+    print -u2 'rename-worktree: only linked worktrees can be renamed'
+    return 1
+  fi
+  name=${name:-${prefix}${root:t}${suffix}}
+  if [[ -z $name || $name == . || $name == .. || $name == */* ]]; then
+    print -u2 'rename-worktree: name must be a single directory name'
+    return 2
+  fi
+
+  destination=${root:h}/$name
+  if [[ $destination != $root && ( -e $destination || -L $destination ) ]]; then
+    print -u2 -- "rename-worktree: destination already exists: $destination"
+    return 1
+  fi
+  if (( rename_branch )); then
+    branch=$(git -C "$root" symbolic-ref --quiet --short HEAD) || {
+      print -u2 'rename-worktree: cannot rename a branch in detached HEAD state'
+      return 1
+    }
+    git check-ref-format --branch "$name" >/dev/null || return
+    if [[ $branch != $name ]] && git -C "$root" show-ref --verify --quiet "refs/heads/$name"; then
+      print -u2 -- "rename-worktree: branch already exists: $name"
+      return 1
+    fi
+  fi
+  current=$(pwd -P) || return
+  relative=${current#"$root"}
+  if [[ $destination != $root ]]; then
+    git -C "$root" worktree move -- "$root" "$destination" || return
+    cd -- "$destination$relative" || return
+  fi
+  if (( rename_branch )) && [[ $branch != $name ]]; then
+    git -C "$destination" branch -m -- "$name" || {
+      print -u2 -- "rename-worktree: directory is at $destination, but branch rename failed"
+      return 1
+    }
+  fi
+  return 0
+}
+
 # PATH
 export PATH="/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin":$PATH
 export PATH="/opt/homebrew/bin:/opt/homebrew/sbin:$PATH"
@@ -126,6 +217,14 @@ export XDG_CONFIG_HOME="$HOME/.config"
 # fzf config
 export FZF_DEFAULT_COMMAND="fd --exclude 'node_modules'"
 export FZF_CTRL_T_COMMAND="fd -t f -I -E 'node_modules' -E 'vendor' . ."
+export FZF_CTRL_T_OPTS="
+  --prompt 'Files> '
+  --header 'CTRL-D: toggle files/directories'
+  --bind 'ctrl-d:transform:if [ \"\$FZF_PROMPT\" = \"Files> \" ]; then
+    echo \"change-prompt(Directories> )+reload(fd -t d -I -E node_modules -E vendor . .)\"
+  else
+    echo \"change-prompt(Files> )+reload(fd -t f -I -E node_modules -E vendor . .)\"
+  fi'"
 export FZF_ALT_C_COMMAND='fd --type d --no-ignore --max-depth 1 --exclude Library . "$HOME" "$HOME/dev" "$HOME/work/zbx/branches" | while IFS= read -r dir; do printf "%s\t%s\n" "~${dir#"$HOME"}" "$dir"; done'
 export FZF_ALT_C_OPTS="--delimiter '\t' --with-nth 1 --accept-nth 2 --cycle"
 
