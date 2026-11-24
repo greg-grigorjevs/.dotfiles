@@ -9,8 +9,10 @@ usage() {
 Usage: zb pr [--current|--all] [--jenkins] [--reviewer USER|--pick-reviewer] [--dry-run]
 
 Create a Bitbucket pull request for the current version, or for every matching
-version worktree of the current ZBX ticket. Use --jenkins to rerun builds
-without changing pull requests. The default reviewer is HunterCRS.
+version worktree of the current ZBX or ZBXNEXT ticket, then resolve the Jira ticket and
+assign it to the PR reviewer.
+The current worktree is used unless --all is supplied. Use --jenkins to rerun
+builds without changing pull requests or Jira. The default reviewer is HunterCRS.
 
 Options:
   -c, --current        Process only the current version (the default)
@@ -20,7 +22,7 @@ Options:
   -r, --reviewer USER  Use a specific Bitbucket username instead of HunterCRS
   -p, --pick-reviewer  Fuzzy-pick a reviewer from Bitbucket's user list
       --dry-run        Show selected branches (and PR titles) without creating
-                       PRs, Jira comments, or Jenkins builds (fetches base refs
+                       PRs, Jira updates, or Jenkins builds (fetches base refs
                        in PR mode)
   -h, --help           Show this help
 
@@ -28,6 +30,12 @@ PR descriptions are left empty. Bitbucket and Jira PATs can be supplied with
 ZBX_BITBUCKET_TOKEN and ZBX_JIRA_TOKEN, or read from macOS Keychain services
 git.zabbix.com and jira-support.zabbix.com (account ggrigorjevs by default).
 Set ZBX_PR_INSECURE_TLS=0 to use curl's normal certificate verification.
+ZBX branches require a committed ChangeLog.d/bugfix/<ticket> entry; ZBXNEXT
+feature branches do not require a changelog entry. Single-commit
+entries reuse the subject; multiple commits are summarized with opencode run.
+Summaries use commit messages only and openai/gpt-6-luna-fast#none.
+Entries end with " (ggrigorjevs)". Dry runs do not generate or commit entries.
+Use zb changelog to generate and commit entries separately, without pushing.
 EOF
 }
 
@@ -41,35 +49,28 @@ say_error() {
 }
 
 set_target_branch() {
-  local version=$1 major minor major_num minor_num
+  local requested_version=$1 version
 
-  case "$version" in
-    7.0) target_branch='release/7.0' ;;
-    7.4) target_branch='release/7.4' ;;
-    *)
-      if [[ ! "$version" =~ ^([0-9]+)\.([0-9]+)$ ]]; then
-        return 1
-      fi
-
-      major=${BASH_REMATCH[1]}
-      minor=${BASH_REMATCH[2]}
-      major_num=$((10#$major))
-      minor_num=$((10#$minor))
-
-      if (( major_num > 7 || (major_num == 7 && minor_num > 4) )); then
-        target_branch='master'
-      else
-        return 1
-      fi
-      ;;
-  esac
+  for version in $release_versions; do
+    if [[ "$requested_version" == "$version" ]]; then
+      target_branch="release/$version"
+      return 0
+    fi
+  done
+  for version in $development_versions; do
+    if [[ "$requested_version" == "$version" ]]; then
+      target_branch='master'
+      return 0
+    fi
+  done
+  return 1
 }
 
 add_candidate() {
   local path=$1 branch=$2 normalized_branch version major minor major_num minor_num
 
   normalized_branch=${branch#feature/}
-  if [[ ! "$normalized_branch" =~ ^(ZBX-[0-9]+)-([0-9]+\.[0-9]+)$ ]]; then
+  if [[ ! "$normalized_branch" =~ ^(ZBX-[0-9]+|ZBXNEXT-[0-9]+)-([0-9]+\.[0-9]+)$ ]]; then
     return 0
   fi
 
@@ -566,6 +567,79 @@ add_translation_comment_if_needed() {
     "$TRANSLATION_COMMENT" 201
 }
 
+assign_jira_ticket() {
+  local payload_file response_file status
+
+  payload_file="$tmp_dir/jira-assignee-payload.json"
+  response_file="$tmp_dir/jira-assignee-response.json"
+  jq -n --arg name "$reviewer_name" '{name: $name}' > "$payload_file" \
+    || return 1
+  if ! status=$(api_request "$tmp_dir/jira-curl.conf" PUT \
+    "$jira_url/rest/api/2/issue/$ticket_key/assignee" \
+    "$payload_file" "$response_file"); then
+    say_error "could not assign Jira ticket $ticket_key to '$reviewer_name'"
+    return 1
+  fi
+  if [[ "$status" != 204 ]]; then
+    say_error "Jira assignment to '$reviewer_name' failed (HTTP $status): $(cat "$response_file")"
+    return 1
+  fi
+  printf 'Assigned Jira ticket %s to %s.\n' "$ticket_key" "$reviewer_name"
+}
+
+resolve_jira_ticket() {
+  local issue_url response_file status transition_id payload_file
+
+  issue_url="$jira_url/rest/api/2/issue/$ticket_key"
+  response_file="$tmp_dir/jira-status.json"
+  if ! status=$(api_request "$tmp_dir/jira-curl.conf" GET \
+    "$issue_url?fields=status" '' "$response_file"); then
+    say_error "could not retrieve Jira status for $ticket_key"
+    return 1
+  fi
+  if [[ "$status" != 200 ]]; then
+    say_error "Jira status lookup failed (HTTP $status): $(cat "$response_file")"
+    return 1
+  fi
+  if jq -e '(.fields.status.name // "" | ascii_downcase) == "resolved"' \
+    "$response_file" >/dev/null; then
+    printf 'Jira ticket %s is already Resolved.\n' "$ticket_key"
+    return 0
+  fi
+
+  response_file="$tmp_dir/jira-transitions.json"
+  if ! status=$(api_request "$tmp_dir/jira-curl.conf" GET \
+    "$issue_url/transitions" '' "$response_file"); then
+    say_error "could not retrieve Jira transitions for $ticket_key"
+    return 1
+  fi
+  if [[ "$status" != 200 ]]; then
+    say_error "Jira transition lookup failed (HTTP $status): $(cat "$response_file")"
+    return 1
+  fi
+  if ! transition_id=$(jq -er '
+    [.transitions[] | select((.to.name // "" | ascii_downcase) == "resolved")] |
+    first | .id // empty
+  ' "$response_file"); then
+    say_error "no transition to Resolved is available for $ticket_key"
+    return 1
+  fi
+
+  payload_file="$tmp_dir/jira-transition-payload.json"
+  jq -n --arg id "$transition_id" '{transition: {id: $id}}' > "$payload_file" \
+    || return 1
+  if ! status=$(api_request "$tmp_dir/jira-curl.conf" POST \
+    "$issue_url/transitions" "$payload_file" "$response_file"); then
+    say_error "could not resolve Jira ticket $ticket_key"
+    return 1
+  fi
+  if [[ "$status" != 204 ]]; then
+    say_error "Jira resolve transition failed (HTTP $status): $(cat "$response_file")"
+    return 1
+  fi
+  printf 'Resolved Jira ticket %s.\n' "$ticket_key"
+}
+
 cleanup() {
   if [[ -n ${tmp_dir:-} && -d "$tmp_dir" ]]; then
     rm -rf "$tmp_dir"
@@ -596,7 +670,9 @@ for argument in "$@"; do
     normalized_args+=("$argument")
   fi
 done
-set -- "${normalized_args[@]}"
+if (($#)); then
+  set -- "${normalized_args[@]}"
+fi
 
 while (($#)); do
   case "$1" in
@@ -669,10 +745,14 @@ current_branch=$(git -C "$current_root" branch --show-current 2>/dev/null) \
 [[ -n "$current_branch" ]] || die 'cannot determine a version branch from a detached HEAD'
 
 normalized_current_branch=${current_branch#feature/}
-if [[ ! "$normalized_current_branch" =~ ^(ZBX-[0-9]+)-([0-9]+\.[0-9]+)$ ]]; then
-  die "current branch must contain a ZBX issue key and version, for example ZBX-27915-7.0: $current_branch"
+if [[ ! "$normalized_current_branch" =~ ^(ZBX-[0-9]+|ZBXNEXT-[0-9]+)-([0-9]+\.[0-9]+)$ ]]; then
+  die "current branch must contain a ZBX or ZBXNEXT issue key and version, for example ZBX-27915-7.0: $current_branch"
 fi
 ticket_key=${BASH_REMATCH[1]}
+
+versions_config="${XDG_CONFIG_HOME:-$HOME/.config}/zabbix/versions.conf"
+[[ -r "$versions_config" ]] || die "missing version configuration: $versions_config"
+source "$versions_config"
 
 tmp_dir=$(mktemp -d) || die 'could not create a temporary directory'
 chmod 700 "$tmp_dir"
@@ -719,7 +799,7 @@ fetched_targets=''
 while IFS=$'\t' read -r sort_major sort_minor path branch; do
   [[ -n "$path" && -n "$branch" ]] || continue
   normalized_branch=${branch#feature/}
-  if [[ ! "$normalized_branch" =~ ^(ZBX-[0-9]+)-([0-9]+\.[0-9]+)$ ]]; then
+  if [[ ! "$normalized_branch" =~ ^(ZBX-[0-9]+|ZBXNEXT-[0-9]+)-([0-9]+\.[0-9]+)$ ]]; then
     die "invalid matching branch in worktree list: $branch"
   fi
   version=${BASH_REMATCH[2]}
@@ -825,7 +905,7 @@ fi
     || die "local branch '$branch' is unavailable in $path"
 
   if ! subjects=$(git -C "$path" log --no-merges --format=%s --reverse \
-    "$target_ref..refs/heads/$branch"); then
+    "$target_ref..refs/heads/$branch" -- . ':(exclude)ChangeLog.d/**'); then
     die "could not read commits for $branch"
   fi
 
@@ -863,8 +943,15 @@ done
 if (( dry_run )); then
   printf '\nReviewer: %s\n' "$reviewer"
   printf 'Jira ticket: %s\n' "$ticket_key"
+  printf 'Jira status: Resolved (after successful PR and comment updates)\n'
+  printf 'Jira assignee: %s (PR reviewer)\n' "$reviewer"
   printf 'Translation note: %s\n' "$TRANSLATION_COMMENT"
-  printf '\nDry run complete. No PRs, Jira comments, or Jenkins builds were created.\n'
+  if [[ "$ticket_key" == ZBX-* ]]; then
+    printf 'Changelog: validate/reuse or generate and commit ChangeLog.d/bugfix/%s.\n' "$ticket_key"
+  else
+    printf 'Changelog: no bugfix changelog required for ZBXNEXT feature tickets.\n'
+  fi
+  printf '\nDry run complete. No PRs, Jira updates, or Jenkins builds were created.\n'
   exit 0
 fi
 
@@ -881,6 +968,13 @@ load_open_pull_requests
 if ! fetch_jira_comments; then
   die "could not verify Jira access for $ticket_key"
 fi
+changelog_command=$(command -v zbx-changelog) \
+  || die 'required command not found in PATH: zbx-changelog'
+for ((index = 0; index < ${#selected_paths[@]}; index++)); do
+  (cd "${selected_paths[$index]}" && "$changelog_command" \
+    --base "refs/remotes/origin/${selected_targets[$index]}") \
+    || die "changelog failed for ${selected_branches[$index]}"
+done
 
 overall_errors=0
 : > "$tmp_dir/current-pr-records.tsv"
@@ -930,6 +1024,15 @@ if [[ -s "$tmp_dir/current-pr-records.tsv" ]]; then
   fi
   if ! add_translation_comment_if_needed; then
     overall_errors=1
+  fi
+  if (( overall_errors == 0 )); then
+    if ! resolve_jira_ticket; then
+      overall_errors=1
+    elif ! assign_jira_ticket; then
+      overall_errors=1
+    fi
+  else
+    say_error 'skipping Jira resolution because PR or comment updates failed'
   fi
 else
   say_error 'no pull requests were available to add to the Jira ticket; skipping PR-link and translation comments'
