@@ -153,5 +153,22 @@ hs.hotkey.bind({ "cmd", "ctrl" }, "d", function()
     { 'kitty',         nil, laptopScreen, hs.layout.left50,  nil, nil },
   }
 
+  for _, layout in ipairs(windowLayout) do
+    local app = hs.application.get(layout[1])
+    if app then app:unhide() end
+  end
+
   hs.layout.apply(windowLayout)
+end)
+
+hs.hotkey.bind({ "cmd", "ctrl" }, "a", function()
+  local focused = hs.application.frontmostApplication()
+  if not focused then return end
+  local focusedPid = focused:pid()
+
+  for _, app in ipairs(hs.application.runningApplications()) do
+    if app:pid() ~= focusedPid and app:kind() == 1 and not app:isHidden() then
+      app:hide()
+    end
+  end
 end)

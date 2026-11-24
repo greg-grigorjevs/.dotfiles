@@ -76,12 +76,12 @@ end
 -- * windows application bundleID is an element of matchtexts, or
 -- * windows application title starts with an element of matchtext
 function obj.match(window, matchtexts)
-    bundleID = window:application():bundleID()
+    local bundleID = window:application():bundleID()
     if hs.fnutils.contains(matchtexts, bundleID) then
         obj.log.d("bundleID matches:", bundleID)
         return true
     end
-    title = window:application():title()
+    local title = window:application():title()
     for _, matchtext in pairs(matchtexts) do
         if obj.startswith(title, matchtext) then
             obj.log.d("title matches:", title, matchtext)
@@ -89,6 +89,56 @@ function obj.match(window, matchtexts)
         end
     end
     return false
+end
+
+function obj.matchApplication(app, matchtexts)
+    if hs.fnutils.contains(matchtexts, app:bundleID()) then
+        return true
+    end
+
+    local title = app:title()
+    if not title then return false end
+
+    for _, matchtext in pairs(matchtexts) do
+        if obj.startswith(title, matchtext) then
+            return true
+        end
+    end
+
+    return false
+end
+
+function obj.matchingApplications(matchtexts)
+    local apps = {}
+    local seenPids = {}
+    local unresolvedMatchtexts = {}
+
+    for _, matchtext in ipairs(matchtexts) do
+        local app = hs.application.get(matchtext)
+        if app then
+            local pid = app:pid()
+            if not seenPids[pid] then
+                seenPids[pid] = true
+                table.insert(apps, app)
+            end
+        else
+            table.insert(unresolvedMatchtexts, matchtext)
+        end
+    end
+
+    if #unresolvedMatchtexts > 0 then
+        for _, app in ipairs(hs.application.runningApplications()) do
+            if obj.matchApplication(app, unresolvedMatchtexts) then
+                local pid = app:pid()
+                if not seenPids[pid] then
+                    seenPids[pid] = true
+                    table.insert(apps, app)
+                end
+            end
+        end
+    end
+
+    return apps
 end
 
 --- AppWindowSwitcher:bindHotkeys(mapping) -> self
@@ -118,11 +168,17 @@ function obj:bindHotkeys(mapping)
         end
         mods, key = table.unpack(modsKey)
         hs.hotkey.bind(mods, key, function() 
-            local focusedWindowBundleID = 
-                hs.window.focusedWindow():application():bundleID() 
+            local focusedWindow = hs.window.focusedWindow()
+            local focusedWindowMatches = focusedWindow and obj.match(focusedWindow, matchtexts)
 
-            newW = nil
-            if obj.match(hs.window.focusedWindow(), matchtexts) then
+            for _, app in ipairs(obj.matchingApplications(matchtexts)) do
+                if app:isHidden() then
+                    app:unhide()
+                end
+            end
+
+            local newW = nil
+            if focusedWindowMatches then
                 -- app has focus, find last matching window
                 for _, w in pairs(hs.window.orderedWindows()) do
                     if obj.match(w, matchtexts) then
@@ -139,6 +195,9 @@ function obj:bindHotkeys(mapping)
                 end
             end
             if newW then
+                local app = newW:application()
+                if app:isHidden() then app:unhide() end
+                app:activate()
                 newW:raise():focus()
             else
                 hs.alert.show("No window open for " .. 

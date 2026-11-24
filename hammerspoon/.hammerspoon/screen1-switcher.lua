@@ -3,9 +3,16 @@ local previousWindow = nil
 local screen1CurrentWindow = nil
 local screen1 = hs.screen.allScreens()[2]
 
+local function focusWindow(window)
+  local app = window:application()
+  if app:isHidden() then app:unhide() end
+  app:activate()
+  window:raise():focus()
+end
+
 local function returnToPreviousWindow()
   if previousWindow then
-    previousWindow:focus()
+    focusWindow(previousWindow)
   else
     hs.alert.show("No previous window to return to!")
   end
@@ -34,10 +41,10 @@ local function switchWindowOnScreen1(windows)
   end
 
   if windows[1] == screen1CurrentWindow then
-    windows[2]:focus()
+    focusWindow(windows[2])
     screen1CurrentWindow = windows[2]
   else
-    windows[1]:focus()
+    focusWindow(windows[1])
     screen1CurrentWindow = windows[1]
   end
 end
