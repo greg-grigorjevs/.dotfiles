@@ -6,15 +6,20 @@ usage() {
 Usage: zb <command> [arguments...]
 
 Commands:
-  w [branch-name]     Create or open a Zabbix worktree
-  w -a, --all         Set up all affected versions of the current ticket
+  w [ticket|url|branch] Create or open a Zabbix worktree (ticket opens version selection)
+  w -a, --all         Set up all affected/fix versions of the current ticket
   o [*|-a]            Open the current checkout's UI
   j [options]        Run Jenkins tests (--rerun-failed to retry failed jobs)
   j --all            Run Jenkins tests for all version worktrees of this ticket
   j --failures       Print the failure context of the branch's latest builds
   pr [options]        Create pull requests and run Jenkins tests
+  changelog [options] Generate and commit the ticket's bugfix changelog
   git push [branch] [-a]           Push current, named branch, or ticket worktrees
   git rebase [branch] [-a] [--push] Rebase worktrees and optionally push with lease
+  server start        Start using a cached server build for this release
+  server start --rebuild  Rebuild the shared server from local release refs
+  server start --local    Build and start this checkout's server code
+  server stop         Stop the current checkout's Zabbix server
   i, jira             Open the current branch's Jira issue
   -h, --help          Show this help
 EOF
@@ -59,7 +64,16 @@ case "$subcommand" in
   o) command_name=zbx-ui ;;
   j) command_name=jenkins-test ;;
   pr|pull-request) command_name=zbx-pr ;;
+  changelog) command_name=zbx-changelog ;;
   git) command_name=zbx-git ;;
+  server)
+    if (($# == 0)) || [[ "$1" != start && "$1" != stop ]]; then
+      printf 'Usage: zb server <start [--rebuild|--local]|stop>\n' >&2
+      exit 2
+    fi
+    command_name=zbx-$1
+    shift
+    ;;
   i|jira)
     if (($# != 0)); then
       printf 'Usage: zb i (or zb jira)\n' >&2
