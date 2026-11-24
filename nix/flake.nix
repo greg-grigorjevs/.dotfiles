@@ -240,6 +240,7 @@
           # Home Manager is pretty good at managing dotfiles. The primary way to manage
           # plain files is through 'home.file'.
           home.file = {
+            ".config/git/.gitignore".source = mkOutOfStoreSymlink "${homeDir}/.dotfiles/git/.config/git/.gitignore";
             ".zshrc".source = mkOutOfStoreSymlink "${homeDir}/.dotfiles/zsh/.zshrc";
             ".config/lazygit".source = mkOutOfStoreSymlink "${homeDir}/.dotfiles/lazygit/.config/lazygit";
             ".config/starship.toml".source = mkOutOfStoreSymlink "${homeDir}/.dotfiles/starship/.config/starship.toml";
