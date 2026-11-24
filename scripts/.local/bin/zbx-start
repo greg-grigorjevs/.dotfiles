@@ -2,7 +2,18 @@
 
 set -euo pipefail
 
-# Run on macOS; compilation and the server run inside the development container.
+MODE=shared
+case "${1:-}" in
+    "") ;;
+    --rebuild) MODE=rebuild; shift ;;
+    --local) MODE=local; shift ;;
+    *) echo "Usage: zb server start [--rebuild|--local]" >&2; exit 2 ;;
+esac
+if [ "$#" -ne 0 ]; then
+    echo "Usage: zb server start [--rebuild|--local]" >&2
+    exit 2
+fi
+
 ROOT=$(git rev-parse --show-toplevel)
 cd "$ROOT"
 CONTAINER=docker-server-1
@@ -13,18 +24,7 @@ case "$ROOT" in
 esac
 
 command -v php >/dev/null
-command -v server >/dev/null
-server test -f "$CONTAINER_ROOT/bootstrap.sh"
 test -f "$ROOT/ui/conf/zabbix.conf.php"
-
-echo "Building Zabbix in $CONTAINER_ROOT..."
-if [ ! -f configure ]; then
-    server ./bootstrap.sh
-fi
-server ./configure --enable-server --enable-agent --enable-proxy \
-    --with-mysql --with-libcurl --with-libxml2 --with-openssl \
-    --prefix="$CONTAINER_ROOT"
-server make -j2 install
 
 RUNTIME_DIR="/tmp/zabbix-local-$(basename "$ROOT")"
 
@@ -36,6 +36,70 @@ docker exec "$CONTAINER" bash -eu -c '
         exit 1
     fi
 ' bash "$RUNTIME_DIR"
+
+if [ "$MODE" = local ]; then
+    echo "Building this checkout's server in $CONTAINER_ROOT..."
+    docker exec -w "$CONTAINER_ROOT" "$CONTAINER" bash -eu -c '
+        if [ ! -f configure ]; then ./bootstrap.sh; fi
+        ./configure --enable-server --with-mysql --with-libcurl \
+            --with-libxml2 --with-openssl --prefix="$PWD"
+        make -j2
+        make install
+    '
+    BINARY="$CONTAINER_ROOT/sbin/zabbix_server"
+else
+    VERSION=$(git show HEAD:include/version.h | awk '
+        $2 == "ZABBIX_VERSION_MAJOR" { major = $3 }
+        $2 == "ZABBIX_VERSION_MINOR" { minor = $3 }
+        END {
+            if (major == "" || minor == "") exit 1
+            print major "." minor
+        }
+    ')
+    SOURCE_REF="refs/remotes/origin/release/$VERSION"
+    if ! git rev-parse --verify "$SOURCE_REF^{commit}" >/dev/null 2>&1; then
+        SOURCE_REF=refs/remotes/origin/master
+    fi
+    SOURCE_VERSION=$(git show "$SOURCE_REF:include/version.h" | awk '
+        $2 == "ZABBIX_VERSION_MAJOR" { major = $3 }
+        $2 == "ZABBIX_VERSION_MINOR" { minor = $3 }
+        END { print major "." minor }
+    ')
+    if [ "$SOURCE_VERSION" != "$VERSION" ]; then
+        echo "No matching release source for $VERSION. Fetch release refs or use --local." >&2
+        exit 1
+    fi
+    CACHE="/opt/zabbix-local/$VERSION"
+    if [ "$MODE" = rebuild ] || ! docker exec "$CONTAINER" test -x "$CACHE/current/sbin/zabbix_server"; then
+        REVISION=$(git rev-parse "$SOURCE_REF^{commit}")
+        echo "Building shared Zabbix $VERSION from $SOURCE_REF ($REVISION)..."
+        git archive "$REVISION" | docker exec -i "$CONTAINER" bash -eu -c '
+            cache=$1
+            install -d "$cache/builds"
+            build=$(mktemp -d "$cache/builds/build.XXXXXXXX")
+            chmod 755 "$build"
+            mkdir "$build/source"
+            tar -xf - -C "$build/source"
+            exec 9>"$cache/build.lock"
+            flock 9
+            if [ "$2" != rebuild ] && [ -x "$cache/current/sbin/zabbix_server" ]; then
+                exit 0
+            fi
+            cd "$build/source"
+            ./bootstrap.sh
+            ./configure --enable-server --with-mysql --with-libcurl \
+                --with-libxml2 --with-openssl --prefix="$build"
+            make -j2
+            make install
+            printf "%s\n" "$3" > "$build/source-revision"
+            ln -s "$build" "$build/current"
+            mv -Tf "$build/current" "$cache/current"
+        ' bash "$CACHE" "$MODE" "$REVISION"
+    else
+        echo "Reusing shared Zabbix $VERSION (use --rebuild to refresh)."
+    fi
+    BINARY=$(docker exec "$CONTAINER" readlink -f "$CACHE/current/sbin/zabbix_server")
+fi
 
 php -r '
     define("IMAGE_FORMAT_PNG", 0);
@@ -70,8 +134,11 @@ php -r '
 ' bash "$RUNTIME_DIR"
 
 echo "Starting this branch server using the frontend database settings..."
-server -u zabbix "$CONTAINER" \
-    ./sbin/zabbix_server -c "$RUNTIME_DIR/server.conf"
+docker exec "$CONTAINER" bash -eu -c '
+    printf "%s\n" "$2" > "$1/server.binary"
+' bash "$RUNTIME_DIR" "$BINARY"
+docker exec -u zabbix "$CONTAINER" \
+    "$BINARY" -c "$RUNTIME_DIR/server.conf"
 
 echo "Startup requested. Check the log for successful startup or errors:"
 echo "server tail -n 50 $RUNTIME_DIR/server.log"

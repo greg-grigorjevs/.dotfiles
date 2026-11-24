@@ -1,0 +1,54 @@
+#!/bin/bash
+
+set -euo pipefail
+
+if [ "$#" -ne 0 ]; then
+    echo "Usage: zb server stop" >&2
+    exit 2
+fi
+
+ROOT=$(git rev-parse --show-toplevel)
+CONTAINER=docker-server-1
+
+case "$ROOT" in
+    "$HOME/work/zbx/"*) CONTAINER_ROOT="/var/zabbix/${ROOT#"$HOME/work/zbx/"}" ;;
+    *) echo "Expected this checkout under $HOME/work/zbx/." >&2; exit 1 ;;
+esac
+
+RUNTIME_DIR="/tmp/zabbix-local-$(basename "$ROOT")"
+
+docker exec -u zabbix "$CONTAINER" bash -eu -c '
+    if [ ! -f "$1/server.pid" ]; then
+        echo "This checkout has no server PID file; nothing to stop."
+        exit 0
+    fi
+
+    pid=$(cat "$1/server.pid")
+    case "$pid" in
+        ""|*[!0-9]*|0|1) echo "Invalid server PID: $pid" >&2; exit 1 ;;
+    esac
+
+    if ! kill -0 "$pid" 2>/dev/null; then
+        echo "This checkout has no running server; nothing to stop."
+        exit 0
+    fi
+
+    expected="$2/sbin/zabbix_server"
+    if [ -f "$1/server.binary" ]; then
+        expected=$(cat "$1/server.binary")
+    fi
+    mapfile -d "" -t args < "/proc/$pid/cmdline"
+    matches_config=false
+    for ((i=1; i<${#args[@]}; i++)); do
+        if [ "${args[i-1]}" = -c ] && [ "${args[i]}" = "$1/server.conf" ]; then
+            matches_config=true
+        fi
+    done
+    if [ "$(readlink "/proc/$pid/exe")" != "$expected" ] || [ "$matches_config" != true ]; then
+        echo "PID $pid does not belong to this checkout; refusing to stop it." >&2
+        exit 1
+    fi
+
+    kill -TERM "$pid"
+    echo "Shutdown requested for this checkout server (PID $pid)."
+' bash "$RUNTIME_DIR" "$CONTAINER_ROOT"
