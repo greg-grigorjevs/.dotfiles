@@ -341,7 +341,7 @@ the builds in the background.
 
 Options:
   -a, --all       Process all checked-out version worktrees for the current
-                  ZBX ticket. Can be combined with either mode below.
+                  ZBX or ZBXNEXT ticket. Can be combined with either mode below.
   --rerun-failed  Only trigger jobs whose latest build for this branch failed
                   or does not exist yet; jobs whose latest build succeeded or
                   is still running are kept as-is.
@@ -409,7 +409,7 @@ run_all_versions() {
     local ticket_key self_path record worktree_path="" candidate_branch
     local matched=0 errors=0
 
-    if [[ ! "$normalized_branch" =~ ^(ZBX-[0-9]+)-([0-9]+\.[0-9]+)$ ]]; then
+    if [[ ! "$normalized_branch" =~ ^(ZBX-[0-9]+|ZBXNEXT-[0-9]+)-([0-9]+\.[0-9]+)$ ]]; then
         echo "Error: --all requires a version branch such as ZBX-27915-7.4." >&2
         return 1
     fi
@@ -436,7 +436,7 @@ run_all_versions() {
             'branch refs/heads/'*)
                 candidate_branch=${record#branch refs/heads/}
                 normalized_branch=${candidate_branch#feature/}
-                if [[ "$normalized_branch" =~ ^(ZBX-[0-9]+)-([0-9]+\.[0-9]+)$ ]] &&
+                if [[ "$normalized_branch" =~ ^(ZBX-[0-9]+|ZBXNEXT-[0-9]+)-([0-9]+\.[0-9]+)$ ]] &&
                     [[ "${BASH_REMATCH[1]}" == "$ticket_key" ]]; then
                     matched=$((matched + 1))
                     printf '\nProcessing %s...\n' "$candidate_branch"
@@ -464,7 +464,7 @@ if (( ALL_VERSIONS )); then
 fi
 
 # Extract the Jira ticket from the local branch name.
-TICKET_KEY="$(printf '%s\n' "$LOCAL_BRANCH" | grep -oE 'ZBX-[0-9]+' | head -n 1)"
+TICKET_KEY="$(printf '%s\n' "$LOCAL_BRANCH" | grep -oE 'ZBX(NEXT)?-[0-9]+' | head -n 1)"
 
 # Add feature/ for Jenkins if it isn't already present.
 if [[ "$LOCAL_BRANCH" == feature/* ]]; then

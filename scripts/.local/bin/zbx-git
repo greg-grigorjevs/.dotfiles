@@ -6,7 +6,7 @@ usage() {
 Usage: zb git <push|rebase> [ticket|branch] [-a|--all] [--push] [git arguments...]
 
 By default, operate on the current checkout. With -a, operate on all checked-out
-version branches of the current ZBX ticket (including feature/ branches).
+version branches of the current ZBX or ZBXNEXT ticket (including feature/ branches).
 A ticket such as ZBX-28274 selects all its checked-out version branches.
 A full branch such as ZBX-28274-7.4 selects that worktree; -a selects its ticket.
 
@@ -42,7 +42,7 @@ while (($#)); do
     -h|--help) usage; exit 0 ;;
     --) shift; arguments+=("$@"); break ;;
     *)
-      if [[ $1 =~ ^(feature/)?ZBX-[0-9]+(-[0-9]+\.[0-9]+)?$ ]]; then
+      if [[ $1 =~ ^(feature/)?(ZBX-[0-9]+|ZBXNEXT-[0-9]+)(-[0-9]+\.[0-9]+)?$ ]]; then
         [[ -z $selector ]] || die 'supply only one ticket or branch selector'
         selector=$1
       else
@@ -67,7 +67,7 @@ branches=("$branch")
 if (( all )) || [[ -n $selector ]]; then
   normalized=${selector:-$branch}
   normalized=${normalized#feature/}
-  [[ $normalized =~ ^(ZBX-[0-9]+)(-[0-9]+\.[0-9]+)?$ ]] \
+  [[ $normalized =~ ^(ZBX-[0-9]+|ZBXNEXT-[0-9]+)(-[0-9]+\.[0-9]+)?$ ]] \
     || die "branch must include a ticket and version: $branch"
   ticket=${BASH_REMATCH[1]}
   selected_branch=''
@@ -83,7 +83,7 @@ if (( all )) || [[ -n $selector ]]; then
       'branch refs/heads/'*)
         candidate=${entry#branch refs/heads/}
         normalized=${candidate#feature/}
-        if [[ $normalized =~ ^(ZBX-[0-9]+)-[0-9]+\.[0-9]+$ && ${BASH_REMATCH[1]} == "$ticket" ]]; then
+        if [[ $normalized =~ ^(ZBX-[0-9]+|ZBXNEXT-[0-9]+)-[0-9]+\.[0-9]+$ && ${BASH_REMATCH[1]} == "$ticket" ]]; then
           [[ -z $selected_branch || $normalized == "$selected_branch" ]] || continue
           paths+=("$path")
           branches+=("$candidate")
@@ -100,10 +100,10 @@ for branch in "${branches[@]}"; do
   target=''
   if [[ $operation == rebase ]] && ((${#arguments[@]} == 0)); then
     normalized=${branch#feature/}
-    [[ $normalized =~ ^ZBX-[0-9]+-([0-9]+)\.([0-9]+)$ ]] \
+    [[ $normalized =~ ^(ZBX-[0-9]+|ZBXNEXT-[0-9]+)-([0-9]+)\.([0-9]+)$ ]] \
       || die "cannot infer a rebase target for $branch; supply a Git upstream"
-    major=$((10#${BASH_REMATCH[1]}))
-    minor=$((10#${BASH_REMATCH[2]}))
+    major=$((10#${BASH_REMATCH[2]}))
+    minor=$((10#${BASH_REMATCH[3]}))
     case "$major.$minor" in
       7.0|7.4) target="release/$major.$minor" ;;
       *)

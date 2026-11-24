@@ -32,10 +32,10 @@ open_current_jira() {
     || die 'run this command from inside a Git checkout'
   [[ -n "$branch" ]] || die 'cannot determine the Jira issue from a detached HEAD'
 
-  if [[ "$branch" =~ (ZBX-[0-9]+) ]]; then
+  if [[ "$branch" =~ (ZBX-[0-9]+|ZBXNEXT-[0-9]+) ]]; then
     issue_key=${BASH_REMATCH[1]}
   else
-    die "could not find a ZBX issue key in the current branch: $branch"
+    die "could not find a ZBX or ZBXNEXT issue key in the current branch: $branch"
   fi
 
   command -v open >/dev/null 2>&1 || die "macOS 'open' command was not found in PATH"
