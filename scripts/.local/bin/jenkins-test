@@ -282,7 +282,7 @@ watch_build_status() {
     status_comment_response="$TMP_DIR/status-comment-response.json"
 
     printf '%s' "$updated_comment" |
-        jq -Rs '{body: .}' > "$status_comment_json" || {
+        jq -Rs '{body: ., visibility: {type: "role", value: "Developers"}}' > "$status_comment_json" || {
         echo "Error: could not construct the Jira status comment JSON."
         return 1
     }
@@ -1221,7 +1221,7 @@ echo
 COMMENT_JSON="$TMP_DIR/comment.json"
 
 printf '%s' "$COMMENT" |
-    jq -Rs '{body: .}' > "$COMMENT_JSON" || {
+    jq -Rs '{body: ., visibility: {type: "role", value: "Developers"}}' > "$COMMENT_JSON" || {
     echo "Error: could not construct Jira comment JSON."
     echo "The Jenkins builds have already been queued."
     exit 1

@@ -495,7 +495,7 @@ write_jira_comment() {
 
   payload_file="$tmp_dir/jira-comment-payload.json"
   response_file="$tmp_dir/jira-comment-response.json"
-  jq -n --arg body "$body" '{body: $body}' > "$payload_file"
+  jq -n --arg body "$body" '{body: $body, visibility: {type: "role", value: "Developers"}}' > "$payload_file"
 
   if ! status=$(api_request "$tmp_dir/jira-curl.conf" "$method" \
     "$url" "$payload_file" "$response_file"); then
@@ -555,6 +555,10 @@ update_pr_jira_comment() {
 }
 
 add_translation_comment_if_needed() {
+  if ! fetch_jira_comments; then
+    return 1
+  fi
+
   if jq -e --arg note "$TRANSLATION_COMMENT" \
     'any(.[]?; (.body // "") == $note)' "$tmp_dir/jira-comments.json" >/dev/null; then
     printf 'Jira translation note already exists; not adding a duplicate.\n'
@@ -1019,10 +1023,10 @@ done
 build_pr_link_records
 
 if [[ -s "$tmp_dir/current-pr-records.tsv" ]]; then
-  if ! update_pr_jira_comment; then
+  if ! add_translation_comment_if_needed; then
     overall_errors=1
   fi
-  if ! add_translation_comment_if_needed; then
+  if ! update_pr_jira_comment; then
     overall_errors=1
   fi
   if (( overall_errors == 0 )); then
