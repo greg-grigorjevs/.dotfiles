@@ -24,7 +24,6 @@ hs.hotkey.bind({ "cmd", "shift" }, "7", function()
 end)
 
 require('window-management')
-require('screen1-switcher')
 
 spoon.SpoonInstall:andUse('ReloadConfiguration', {
   config = {
