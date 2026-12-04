@@ -200,6 +200,40 @@ function rename-worktree() {
   return 0
 }
 
+function new-project() {
+  emulate -L zsh
+  if [[ ${1:-} == -h || ${1:-} == --help ]]; then
+    print 'Usage: new-project <name>'
+    return 0
+  fi
+  if (( $# != 1 )) || [[ -z $1 || $1 == . || $1 == .. || $1 == */* ]]; then
+    print -u2 'Usage: new-project <name>'
+    return 2
+  fi
+
+  local name=$1
+  local dir="$HOME/dev/$name"
+  local label=${name//./_}
+  local herdr=${HERDR_BIN_PATH:-herdr}
+
+  mkdir -p -- "$dir" || return
+
+  if [[ -n ${HERDR_ENV:-} || -n ${HERDR_SOCKET_PATH:-} || -n ${HERDR_ACTIVE_WORKSPACE_ID:-} ]]; then
+    "$herdr" workspace create --cwd "$dir" --label "$label" --focus || return
+    if [[ -n ${TMUX:-} && $(tmux display-message -p '#{socket_path}' 2>/dev/null) == */herdr-popup ]]; then
+      tmux detach-client
+    fi
+    return 0
+  fi
+
+  if "$herdr" status server >/dev/null 2>&1; then
+    "$herdr" workspace create --cwd "$dir" --label "$label" --focus
+    return
+  fi
+
+  (cd -- "$dir" && "$herdr")
+}
+
 # PATH
 export PATH="/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin":$PATH
 export PATH="/opt/homebrew/bin:/opt/homebrew/sbin:$PATH"
@@ -265,3 +299,7 @@ case ${HERDR_START_APP:-} in
   opencode) unset HERDR_START_APP; opencode ;;
   lazygit) unset HERDR_START_APP; lazygit ;;
 esac
+
+
+# Added by Antigravity CLI installer
+export PATH="/Users/grigorijs.grigorjevs/.local/bin:$PATH"
