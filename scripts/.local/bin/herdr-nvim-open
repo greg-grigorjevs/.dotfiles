@@ -1,0 +1,44 @@
+#!/bin/bash
+set -euo pipefail
+
+export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
+
+file=${1:-}
+fragment=${2:-}
+
+if [[ -z "$file" || ! -e "$file" ]]; then
+    exit 0
+fi
+
+line=""
+if [[ -n "$fragment" && "$fragment" =~ ^L?([0-9]+) ]]; then
+    line="${BASH_REMATCH[1]}"
+fi
+
+herdr=$(command -v herdr)
+jq=$(command -v jq)
+
+workspace=$(
+    "$herdr" pane list | "$jq" -r '
+        .result.panes
+        | (map(select(.focused))[0] // .[0])
+        | .workspace_id // empty
+    '
+)
+
+tab_dir=$(dirname "$file")
+tab_label=$(basename "$file")
+
+if [[ -n "$workspace" ]]; then
+    tab_json=$("$herdr" tab create --workspace "$workspace" --cwd "$tab_dir" --label "$tab_label" --focus)
+else
+    tab_json=$("$herdr" tab create --cwd "$tab_dir" --label "$tab_label" --focus)
+fi
+
+pane_id=$("$jq" -er '.result.root_pane.pane_id // .result.root_pane' <<< "$tab_json")
+
+if [[ -n "$line" ]]; then
+    exec "$herdr" pane run "$pane_id" nvim "+$line" "$file"
+else
+    exec "$herdr" pane run "$pane_id" nvim "$file"
+fi
