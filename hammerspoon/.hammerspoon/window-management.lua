@@ -28,8 +28,17 @@ hs.hotkey.bind({ "cmd", "ctrl" }, "h", function()
 end)
 
 -- Maximize
+local previousFrames = {}
+
 hs.hotkey.bind({ "cmd", "ctrl" }, "k", function()
   local win = hs.window.focusedWindow()
+  if not win then return end
+
+  local windowId = win:id()
+  if not previousFrames[windowId] then
+    previousFrames[windowId] = win:frame()
+  end
+
   local f = win:frame()
   local screen = win:screen()
   local max = screen:frame()
@@ -39,6 +48,22 @@ hs.hotkey.bind({ "cmd", "ctrl" }, "k", function()
   f.w = max.w
   f.h = max.h
   win:setFrame(f, 0)
+end)
+
+-- Restore the window's size and position from before maximizing
+hs.hotkey.bind({ "cmd", "ctrl" }, "delete", function()
+  local win = hs.window.focusedWindow()
+  if not win then return end
+
+  local windowId = win:id()
+  local previousFrame = previousFrames[windowId]
+  if not previousFrame then
+    hs.alert.show("No previous window size to restore")
+    return
+  end
+
+  win:setFrame(previousFrame, 0)
+  previousFrames[windowId] = nil
 end)
 
 -- Center 75%
