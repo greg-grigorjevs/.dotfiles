@@ -6,8 +6,9 @@ usage() {
 Usage: zb <command> [arguments...]
 
 Commands:
-  w [ticket|url|branch] Create or open a Zabbix worktree (ticket opens version selection)
-  w -a, --all         Set up all affected/fix versions of the current ticket
+  w [ticket|url|branch] [version] Create or open a Zabbix worktree (ticket opens version selection)
+  w -v, --version VER [ticket|url] Use a specific version (or current branch's ticket)
+  w -a, --all         Set up all fix versions of the current ticket
   o [*|-a]            Open the current checkout's UI
   j [options]        Run Jenkins tests (--rerun-failed to retry failed jobs)
   j --all            Run Jenkins tests for all version worktrees of this ticket

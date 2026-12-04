@@ -2,11 +2,14 @@
 set -euo pipefail
 
 usage() {
-  printf 'Usage: zbx-worktree [ticket-key|ticket-url|branch-name]\n' >&2
-  printf '       zbx-worktree ZBX-25428  # select versions for this ticket\n' >&2
+  printf 'Usage: zbx-worktree [ticket-key|ticket-url|branch-name] [version]\n' >&2
+  printf '       zbx-worktree [-v|--version version] [ticket-key|ticket-url]\n' >&2
+  printf '       zbx-worktree ZBX-25428        # select versions for this ticket\n' >&2
+  printf '       zbx-worktree ZBX-25428 7.4    # open or create ZBX-25428-7.4\n' >&2
+  printf '       zbx-worktree 7.4              # open 7.4 for current ticket or pick a ticket\n' >&2
   printf '       zbx-worktree https://support.zabbix.com/browse/ZBX-25428\n' >&2
-  printf '       zbx-worktree  # pick one of your assigned ZBX or ZBXNEXT tickets\n' >&2
-  printf '       zbx-worktree -a|--all  # set up all affected/fix versions of the current ticket\n' >&2
+  printf '       zbx-worktree                  # pick one of your assigned ZBX or ZBXNEXT tickets\n' >&2
+  printf '       zbx-worktree -a|--all         # set up all fix versions of the current ticket\n' >&2
   printf 'Runs from any directory; override the Zabbix checkout with ZBX_WORKTREE_REPO.\n' >&2
 }
 
@@ -152,10 +155,10 @@ select_assigned_ticket() {
   all_issues='[]'
 
   while :; do
-    # Jira REST exposes Affects Version/s as `versions` and Fix Version/s as `fixVersions`.
+    # Jira REST exposes Fix Version/s as `fixVersions`.
     if ! page=$(curl --config "$jira_curl_config" --fail --silent --show-error --get \
       --data-urlencode "jql=$jql" \
-      --data-urlencode 'fields=summary,issuetype,versions,fixVersions' \
+      --data-urlencode 'fields=summary,issuetype,fixVersions' \
       --data-urlencode "startAt=$start_at" \
       --data-urlencode 'maxResults=100' \
       "$jira_url/rest/api/2/search"); then
@@ -199,16 +202,19 @@ select_assigned_ticket() {
     || die "could not read selected Jira ticket: $issue_key"
   issue_type=$(jq -r '.fields.issuetype.name // ""' <<< "$issue_json")
 
-  if [[ "$issue_type" == 'Problem report' || "$issue_type" == 'Incident report' ]]; then
+  if [[ -n "$requested_version" ]]; then
+    branch="$issue_key-$release_suffix"
+    queue_worktree
+  elif [[ "$issue_type" == 'Problem report' || "$issue_type" == 'Incident report' ]]; then
     versions_json=$(jq -c '
-      [.fields | (.versions[]?, .fixVersions[]?) | .name // empty]
+      [.fields.fixVersions[]? | .name // empty]
       | map(if test("^[0-9]+\\.[0-9]+([.-]|[[:space:]]|$)")
           then capture("^(?<series>[0-9]+\\.[0-9]+)").series else . end)
       | unique
     ' <<< "$issue_json")
     version_count=$(jq -r 'length' <<< "$versions_json")
     if (( version_count == 0 )); then
-      die "$issue_key ($issue_type) has no Affected Version/s or Fix Version/s"
+      die "$issue_key ($issue_type) has no Fix Version/s"
     elif [[ "$all_versions" == true ]]; then
       selected_version=All
     elif (( version_count == 1 )); then
@@ -216,7 +222,7 @@ select_assigned_ticket() {
     else
       command -v fzf >/dev/null 2>&1 || die 'fzf is required to select Jira ticket versions'
       version_options=$(jq -r '.[]' <<< "$versions_json")
-      if ! selected_version=$(printf 'All\n%s\n' "$version_options" | fzf --multi --header='Tab: select versions; Enter: confirm' --prompt='Affected / Fix Version/s> '); then
+      if ! selected_version=$(printf 'All\n%s\n' "$version_options" | fzf --multi --header='Tab: select versions; Enter: confirm' --prompt='Fix Version/s> '); then
         exit 0
       fi
     fi
@@ -233,17 +239,17 @@ select_assigned_ticket() {
         branch="$issue_key-$release_suffix"
         queue_worktree
       elif [[ "$selecting_all" == true ]]; then
-        printf "Skipping unsupported Affected / Fix Version/s value '%s' on %s\n" "$selected_version" "$issue_key"
+        printf "Skipping unsupported Fix Version/s value '%s' on %s\n" "$selected_version" "$issue_key"
       else
-        die "unsupported Affected / Fix Version/s value '$selected_version' on $issue_key"
+        die "unsupported Fix Version/s value '$selected_version' on $issue_key"
       fi
     done <<< "$version_options"
     if (( target_count == 0 )); then
-      printf 'No supported Affected / Fix Version/s on %s; no worktrees to set up\n' "$issue_key"
+      printf 'No supported Fix Version/s on %s; no worktrees to set up\n' "$issue_key"
       exit 0
     fi
   else
-    # Non-problem tickets have no meaningful Affected Version/s; start them from trunk.
+    # Non-problem tickets have no meaningful Fix Version/s; start them from trunk.
     branch=$issue_key
     base_ref=origin/master
     queue_worktree
@@ -252,21 +258,67 @@ select_assigned_ticket() {
   printf 'Selected %s (%s); setting up %s worktree(s)\n' "$issue_key" "${issue_type:-unknown type}" "$target_count"
 }
 
-if [[ $# -gt 1 ]]; then
-  usage
-  exit 2
-fi
-
 all_versions=false
+requested_version=''
 current_issue=''
+positional_arg=''
 target_branches=()
 target_refs=()
 target_count=0
 
-case "${1:-}" in
-  -h|--help) usage; exit 0 ;;
-  -a|--all)
-    all_versions=true
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    -a|--all)
+      all_versions=true
+      shift
+      ;;
+    -v|--version)
+      [[ $# -ge 2 && -n "$2" ]] || { usage; exit 2; }
+      [[ -z "$requested_version" ]] || die 'version specified more than once'
+      requested_version=$2
+      shift 2
+      ;;
+    --version=*)
+      [[ -z "$requested_version" ]] || die 'version specified more than once'
+      requested_version=${1#--version=}
+      [[ -n "$requested_version" ]] || { usage; exit 2; }
+      shift
+      ;;
+    -*)
+      usage
+      exit 2
+      ;;
+    *)
+      if [[ "$1" =~ ^[0-9]+\.[0-9]+$ ]]; then
+        [[ -z "$requested_version" ]] || die 'version specified more than once'
+        requested_version=$1
+      elif [[ "$1" =~ ^(ZBX-[0-9]+|ZBXNEXT-[0-9]+)$ ]]; then
+        [[ -z "$current_issue" && -z "$positional_arg" ]] || { usage; exit 2; }
+        current_issue=$1
+      elif [[ "$1" == http://* || "$1" == https://* ]]; then
+        [[ -z "$current_issue" && -z "$positional_arg" ]] || { usage; exit 2; }
+        if [[ "$1" =~ ^https?://[^/?#]+/browse/(ZBX-[0-9]+|ZBXNEXT-[0-9]+)/?([?#].*)?$ ]]; then
+          current_issue=${BASH_REMATCH[1]}
+        else
+          die "invalid Jira ticket URL: $1"
+        fi
+      else
+        [[ -z "$current_issue" && -z "$positional_arg" ]] || { usage; exit 2; }
+        positional_arg=$1
+      fi
+      shift
+      ;;
+  esac
+done
+
+if [[ "$all_versions" == true ]]; then
+  [[ -z "$requested_version" && -z "$positional_arg" ]] \
+    || die 'cannot combine --all with a specific version or branch'
+  if [[ -z "$current_issue" ]]; then
     current_branch=$(git branch --show-current 2>/dev/null) \
       || die 'run --all from inside a Zabbix ticket worktree'
     if [[ "$current_branch" =~ ^(ZBX-[0-9]+|ZBXNEXT-[0-9]+)(-[0-9]+\.[0-9]+)?$ ]]; then
@@ -274,32 +326,39 @@ case "${1:-}" in
     else
       die "could not find a ZBX or ZBXNEXT issue key in the current branch: $current_branch"
     fi
-    ;;
-  -*) usage; exit 2 ;;
-  ZBX-*|ZBXNEXT-*)
-    if [[ "$1" =~ ^(ZBX-[0-9]+|ZBXNEXT-[0-9]+)$ ]]; then
-      current_issue=$1
-    fi
-    ;;
-  http://*|https://*)
-    if [[ "$1" =~ ^https?://[^/?#]+/browse/(ZBX-[0-9]+|ZBXNEXT-[0-9]+)/?([?#].*)?$ ]]; then
-      current_issue=${BASH_REMATCH[1]}
-    else
-      die "invalid Jira ticket URL: $1"
-    fi
-    ;;
-esac
+  fi
+elif [[ -n "$requested_version" && -n "$positional_arg" ]]; then
+  die 'cannot combine a full branch name with a separate version'
+fi
 
 versions_config="${ZBX_CONF:-$HOME/.dotfiles/zbx/zbx_conf}"
 [[ -r "$versions_config" ]] || die "missing version configuration: $versions_config"
 source "$versions_config"
 
+if [[ -n "$requested_version" ]]; then
+  if [[ "$requested_version" =~ ^([0-9]+)\.([0-9]+)$ ]]; then
+    set_base_ref "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" \
+      || die "unsupported version: $requested_version (update $versions_config)"
+  else
+    die "invalid version '$requested_version' (expected MAJOR.MINOR, e.g. 7.4)"
+  fi
+  if [[ -z "$current_issue" ]]; then
+    current_branch=$(git branch --show-current 2>/dev/null || true)
+    if [[ "$current_branch" =~ ^(ZBX-[0-9]+|ZBXNEXT-[0-9]+)(-[0-9]+\.[0-9]+)?$ ]]; then
+      current_issue=${BASH_REMATCH[1]}
+    fi
+  fi
+fi
+
 resolve_repo_root
 
-if [[ $# -eq 0 || -n "$current_issue" ]]; then
+if [[ -n "$current_issue" && -n "$requested_version" ]]; then
+  branch="$current_issue-$release_suffix"
+  queue_worktree
+elif [[ -z "$positional_arg" ]]; then
   select_assigned_ticket
 else
-  branch=$1
+  branch=$positional_arg
   if [[ "$branch" =~ ^(.+)-([0-9]+)\.([0-9]+)$ ]]; then
     branch_prefix=${BASH_REMATCH[1]}
     branch_major=${BASH_REMATCH[2]}
