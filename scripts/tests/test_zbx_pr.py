@@ -306,10 +306,9 @@ print(json.dumps({'type': 'text', 'part': {'text': os.environ.get(
         self.git('init', '--bare', '-q', str(remote))
         self.git('remote', 'add', 'origin', str(remote))
         self.git('push', '-q', 'origin', 'base:master')
-        config = self.root / 'config/zabbix'
-        config.mkdir(parents=True)
-        (config / 'versions.conf').write_text("release_versions=''\ndevelopment_versions='7.0 7.4'\n")
-        self.env['XDG_CONFIG_HOME'] = str(config.parent)
+        zbx_conf = self.root / 'zbx_conf'
+        zbx_conf.write_text("release_versions=''\ndevelopment_versions='7.0 7.4'\n")
+        self.env['ZBX_CONF'] = str(zbx_conf)
 
     def test_standalone_all_fetches_base_and_commits_without_pushing(self):
         self.setup_origin()
@@ -471,9 +470,8 @@ class WorktreeSelectionTests(unittest.TestCase):
     def test_default_and_current_select_only_current_worktree(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            config = root / 'config/zabbix'
-            config.mkdir(parents=True)
-            (config / 'versions.conf').write_text(
+            zbx_conf = root / 'zbx_conf'
+            zbx_conf.write_text(
                 "release_versions='7.0 7.4'\ndevelopment_versions='8.0'\n")
             repo = root / 'repo'
             other = root / 'other'
@@ -487,7 +485,7 @@ class WorktreeSelectionTests(unittest.TestCase):
                 with self.subTest(flags=flags):
                     result = subprocess.run(['bash', str(SCRIPT), '--jenkins', '--dry-run', *flags],
                                             cwd=repo, capture_output=True, text=True,
-                                            env=dict(os.environ, XDG_CONFIG_HOME=str(config.parent)))
+                                            env=dict(os.environ, ZBX_CONF=str(zbx_conf)))
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertIn('  ZBX-123-7.0\n', result.stdout)
                     self.assertEqual('  ZBX-123-7.4\n' in result.stdout, flags == ['--all'])

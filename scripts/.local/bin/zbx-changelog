@@ -176,7 +176,7 @@ if [[ "$ticket_key" == ZBXNEXT-* ]]; then
 fi
 changelog_type=bugfix
 if [[ -z "$base_ref" ]] && (( ! dry_run )); then
-  versions_config="${XDG_CONFIG_HOME:-$HOME/.config}/zabbix/versions.conf"
+  versions_config="${ZBX_CONF:-$HOME/.dotfiles/zbx/zbx_conf}"
   [[ -r "$versions_config" ]] || die "missing version configuration: $versions_config"
   source "$versions_config"
 fi

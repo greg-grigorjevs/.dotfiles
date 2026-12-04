@@ -750,7 +750,7 @@ if [[ ! "$normalized_current_branch" =~ ^(ZBX-[0-9]+|ZBXNEXT-[0-9]+)-([0-9]+\.[0
 fi
 ticket_key=${BASH_REMATCH[1]}
 
-versions_config="${XDG_CONFIG_HOME:-$HOME/.config}/zabbix/versions.conf"
+versions_config="${ZBX_CONF:-$HOME/.dotfiles/zbx/zbx_conf}"
 [[ -r "$versions_config" ]] || die "missing version configuration: $versions_config"
 source "$versions_config"
 

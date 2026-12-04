@@ -290,7 +290,7 @@ case "${1:-}" in
     ;;
 esac
 
-versions_config="${XDG_CONFIG_HOME:-$HOME/.config}/zabbix/versions.conf"
+versions_config="${ZBX_CONF:-$HOME/.dotfiles/zbx/zbx_conf}"
 [[ -r "$versions_config" ]] || die "missing version configuration: $versions_config"
 source "$versions_config"
 
