@@ -15,7 +15,7 @@ Commands:
   j --failures       Print the failure context of the branch's latest builds
   pr [options]        Create pull requests and run Jenkins tests
   changelog [options] Generate and commit the ticket's bugfix changelog
-  git push [branch] [-a]           Push current, named branch, or ticket worktrees
+  git push [branch] [-a] [--fix]   Push current, named branch, or ticket worktrees
   git rebase [branch] [-a] [--push] Rebase worktrees and optionally push with lease
   server start        Start using a cached server build for this release
   server start --rebuild  Rebuild the shared server from local release refs
