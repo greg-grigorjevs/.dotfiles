@@ -2,7 +2,7 @@
 set -euo pipefail
 
 usage() {
-  printf 'Usage: zbx-ui [*|-a]\n' >&2
+  printf 'Usage: zbx-ui [-s] [*|-a]\n' >&2
 }
 
 die() {
@@ -11,26 +11,51 @@ die() {
 }
 
 open_all=0
-if [[ $# -eq 0 ]]; then
-  :
-elif [[ $# -eq 1 && ( $1 == '-a' || $1 == '*' ) ]]; then
-  open_all=1
-else
-  # An unquoted * is expanded by the calling shell into existing pathnames.
-  expanded_star=1
-  for argument in "$@"; do
-    if [[ ! -e "$argument" ]]; then
-      expanded_star=0
-      break
-    fi
-  done
+use_safari=0
+positional_args=()
+for argument in "$@"; do
+  case "$argument" in
+    -s|--safari)
+      use_safari=1
+      ;;
+    -a|--all)
+      open_all=1
+      ;;
+    -sa|-as)
+      use_safari=1
+      open_all=1
+      ;;
+    '*')
+      open_all=1
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    -*)
+      usage
+      exit 2
+      ;;
+    *)
+      positional_args+=("$argument")
+      ;;
+  esac
+done
 
-  if (( expanded_star )); then
-    open_all=1
-  else
+if (( ${#positional_args[@]} > 0 )); then
+  if (( open_all )); then
     usage
     exit 2
   fi
+
+  # An unquoted * is expanded by the calling shell into existing pathnames.
+  for argument in "${positional_args[@]}"; do
+    if [[ ! -e "$argument" ]]; then
+      usage
+      exit 2
+    fi
+  done
+  open_all=1
 fi
 
 repo_root=$(git rev-parse --show-toplevel 2>/dev/null) \
@@ -42,8 +67,13 @@ checkout=$(basename "$repo_root")
 open_ui() {
   local checkout_name=$1
   local url="http://localhost/branches/$checkout_name/ui"
-  printf 'Opening %s\n' "$url"
-  open "$url"
+  if (( use_safari )); then
+    printf 'Opening %s in Safari\n' "$url"
+    open -a Safari "$url"
+  else
+    printf 'Opening %s\n' "$url"
+    open "$url"
+  fi
 }
 
 if (( ! open_all )); then

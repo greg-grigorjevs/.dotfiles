@@ -9,7 +9,7 @@ Commands:
   w [ticket|url|branch] [version] Create or open a Zabbix worktree (ticket opens version selection)
   w -v, --version VER [ticket|url] Use a specific version (or current branch's ticket)
   w -a, --all         Set up all fix versions of the current ticket
-  o [*|-a]            Open the current checkout's UI
+  o [-s] [*|-a]       Open the current checkout's UI (-s opens in Safari)
   j [options]        Run Jenkins tests (--rerun-failed to retry failed jobs)
   j --all            Run Jenkins tests for all version worktrees of this ticket
   j --failures       Print the failure context of the branch's latest builds
