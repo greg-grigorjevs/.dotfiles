@@ -29,11 +29,25 @@ empty layer for reference
   thg (tap-hold 200 200 g lsft)
   ctv (tap-hold 200 200 ; lctl)
 
-  lsw (tap-hold 200 200 (layer-switch base-engrammer) (layer-switch base))
+  lsw (tap-hold 200 200 (multi (layer-switch base-engrammer) f18) (multi (layer-switch base) f18))
 
   $ S-4
   
-  ;;fn (around (layer-toggle function) fn)
+  fn (layer-while-held function)
+  ru_tog (switch
+    ((base-layer ru)) (multi (layer-switch base-engrammer) f18) break
+    () (multi (layer-switch ru) f19) break
+  )
+
+  ;; RU layer dual-function & layer-tap keys (RussianWin layout)
+  ru_sf (tap-hold 200 200 m ])    ;; tap: ь, hold: ъ
+  ru_sh (tap-hold 200 200 i o)    ;; tap: ш, hold: щ
+  ru_yu (tap-hold 200 200 . ')    ;; tap: ю, hold: э
+  ru_i  (tap-hold 200 200 b q)    ;; tap: и, hold: й
+  ru_zh (tap-hold 200 200 ; w)    ;; tap: ж, hold: ц
+  ru_sm (tap-hold 200 200 x (layer-toggle symbol-layer)) ;; tap: ч, hold: symbol-layer
+  ru_nv (tap-hold 200 200 f (layer-toggle nav-layer))    ;; tap: а, hold: nav-layer
+
   hyp (multi lsft lalt lctrl lmet)
 )
 
@@ -53,7 +67,7 @@ empty layer for reference
   tab  q    y    o    u    '    .    l    d    w    z    z    =    ret
   @ctv @sme i    e    @nve ,    b    h    t    s    n    v    \
   lsft x    j    k    -    `    /    r    m    f    p    rsft up
-  fn   caps lalt lmet           spc            @hyp ralt left down rght
+  @fn  caps lalt lmet           spc            @hyp ralt left down rght
 )
 
 (deflayer base
@@ -62,16 +76,25 @@ empty layer for reference
   tab  q    w    e    r    t    y    u    i    o    p    [    ]    ret
   lctl @sym s    d    @nav g    h    j    k    l    ;    '    \
   lsft z    x    c    v    b    n    m    ,    .    /    rsft up
-  fn   caps lalt lmet           spc            rmet ralt left down rght
+  @fn  caps lalt lmet           spc            rmet ralt left down rght
+)
+
+(deflayer ru
+  esc  brdn brup f11  f4   bldn blup prev pp   next mute vold volu
+  u    1    2    3    4    5    6    7    8    9    0    -    =    bspc
+  tab  @ru_sf @ru_sh j    e    @ru_yu /    k    l    @ru_zh p    p    =    ret
+  @ctv @ru_sm @ru_i  t    @ru_nv S-/  ,    [    n    c    y    d    \
+  lsft z    s    r    -    `    S-7  h    v    a    g    rsft up
+  @fn  caps lalt lmet           spc            @hyp ralt left down rght
 )
 
 
 (deflayer nav-layer
   _    _    _    _    _    _    _    _    _    _    _    _    _
-  _    _    _    _    _    _    _    _    _    _    _    _    lrld    _
-  _    _    _    _    _    _    _    _    _    _    _    _    _    _
+  _    _    _    _    _    _    _    _    _    _    _    _    lrld _
+  _    M-w  C-S-tab C-tab _    _    _    _    _    _    _    _    _    _
   _    _    lsft lalt _    _    left down up   rght _    _    _
-  _    _    _    _    _    _    _    _    _    _    _    _    _
+  _    _    _    _    _    _    _    home _    end  _    _    _
   _    _    _    _              _              _    _    _    _    _
 )
 
@@ -88,11 +111,11 @@ empty layer for reference
 
 (deflayer function
   _    f1   f2   f3   f4   f5   f6   f7   f8   f9   f10  f11  f12
-  _    _    _    _    _    _    _    _    _    _    _    _    _    _
+  _    _    _    _    _    _    _    _    _    _    _    _    _    del
   _    _    _    _    _    _    _    _    _    _    _    _    _    _
   _    _    _    _    _    _    _    _    _    _    _    _    _
-  _    _    _    _    _    _    _    _    _    _    _    _    _
-  _    _    _    _              _              _    _    _    _    _
+  _    _    _    _    _    _    _    _    _    _    _    _    pgup
+  _    _    _    _              @ru_tog        _    _    home pgdn end
 )
 
 

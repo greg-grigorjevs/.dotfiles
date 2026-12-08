@@ -23,6 +23,15 @@ hs.hotkey.bind({ "cmd", "shift" }, "7", function()
   hs.task.new('/usr/sbin/screencapture', nil, { '-l' .. windowId, '-c' }):start()
 end)
 
+-- Input source sync for Kanata layer switching
+hs.hotkey.bind({}, "f18", function()
+  hs.keycodes.currentSourceID("com.apple.keylayout.ABC")
+end)
+
+hs.hotkey.bind({}, "f19", function()
+  hs.keycodes.currentSourceID("com.apple.keylayout.RussianWin")
+end)
+
 require('window-management')
 
 spoon.SpoonInstall:andUse('ReloadConfiguration', {
