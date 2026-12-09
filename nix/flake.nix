@@ -251,6 +251,7 @@
             ".config/zlib/config.json".source = mkOutOfStoreSymlink "${homeDir}/.dotfiles/zlib/config.json";
             ".config/herdr/config.toml".source = mkOutOfStoreSymlink "${homeDir}/.dotfiles/herdr/.config/herdr/config.toml";
             ".config/sesh/sesh.toml".source = mkOutOfStoreSymlink "${homeDir}/.dotfiles/sesh/.config/sesh/sesh.toml";
+            ".config/rex".source = mkOutOfStoreSymlink "${homeDir}/.dotfiles/rex/.config/rex";
             ".hammerspoon".source = mkOutOfStoreSymlink "${homeDir}/.dotfiles/hammerspoon/.hammerspoon";
             ".tmux.conf".source = mkOutOfStoreSymlink "${homeDir}/.dotfiles/tmux/.tmux.conf";
             ".local/bin".source = mkOutOfStoreSymlink "${homeDir}/.dotfiles/scripts/.local/bin";
