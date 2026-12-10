@@ -6,16 +6,16 @@ hs.loadSpoon('SpoonInstall')
 
 spoon.SpoonInstall:andUse('EmmyLua')
 
-spoon.SpoonInstall:andUse('AppWindowSwitcher', {
-  hotkeys = {
-    ["Google Chrome"] = { Hyper, "h" },
-    ['Music'] = { Hyper, "m" },
-    ['Microsoft Teams'] = { Hyper, 'c' },
-    ['TablePlus'] = { Hyper, 'd' },
-    ['kitty'] = { Hyper, 't' },
-    ['Obsidian'] = { Hyper, 'o' },
-  }
-})
+-- spoon.SpoonInstall:andUse('AppWindowSwitcher', {
+--   hotkeys = {
+--     ["Google Chrome"] = { Hyper, "h" },
+--     ['Music'] = { Hyper, "m" },
+--     ['Microsoft Teams'] = { Hyper, 'c' },
+--     ['TablePlus'] = { Hyper, 'd' },
+--     ['kitty'] = { Hyper, 't' },
+--     ['Obsidian'] = { Hyper, 'o' },
+--   }
+-- })
 
 -- screenshot current window and copy it to clipbaard
 hs.hotkey.bind({ "cmd", "shift" }, "7", function()
@@ -32,7 +32,7 @@ hs.hotkey.bind({}, "f19", function()
   hs.keycodes.currentSourceID("com.apple.keylayout.RussianWin")
 end)
 
-require('window-management')
+-- require('window-management')
 
 spoon.SpoonInstall:andUse('ReloadConfiguration', {
   config = {
