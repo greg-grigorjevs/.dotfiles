@@ -1,0 +1,23 @@
+{
+  "Workspace.activityGrouping": "priority",
+  "Workspace.appIcon": "shell",
+  "Workspace.darkThemeID": "custom-5964AAAB-CF15-4843-BC46-AE576BFF5C12",
+  "Workspace.launchKeyboardLayoutID": "com.apple.keylayout.ABC",
+  "Workspace.lightThemeID": "merino-light",
+  "Workspace.sidebarCollapsed": false,
+  "Workspace.sidebarPosition": "left",
+  "Workspace.sidebarTextPointSize": 14.0,
+  "Workspace.tabBarEdge": "bottom",
+  "Workspace.tabIconTintMode": "off",
+  "Workspace.tabStyle": "vertical",
+  "Workspace.terminalCursorStyle": "block",
+  "Workspace.terminalFontName": "SauceCodePro Nerd Font",
+  "Workspace.terminalFontPointSize": 16.5,
+  "rex.agents.names-sessions": false,
+  "rex.server.automatic-restart-enabled": true,
+  "rex.server.block-plugin-reload-enabled": false,
+  "rex.server.run-mode": "bundled",
+  "rex.server.web-client-origin-patterns": [
+    "https://rex.superlogical.com"
+  ]
+}

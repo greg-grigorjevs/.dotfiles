@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""Export and apply portable Rex macOS UserDefaults preferences and custom themes."""
+
+import argparse
+import json
+import plistlib
+import subprocess
+from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parent
+PREFS_PATH = BASE_DIR / "preferences.json"
+THEMES_PATH = BASE_DIR / "custom-themes.json"
+
+ALLOWED_PREFIXES = ("Workspace.", "rex.")
+EXCLUDED_KEYS = {
+    "Workspace.customThemes",
+    "Workspace.lastFocusedSession",
+    "Workspace.programActivitySeen",
+    "Workspace.activityGroupingResetToPriority",
+    "rex.local-server.cached-route.v1",
+    "rex.sync.hosts-migrated.v1",
+}
+
+
+def is_portable_scalar(value: object) -> bool:
+    return isinstance(value, (bool, int, float, str))
+
+
+def is_portable_value(value: object) -> bool:
+    if is_portable_scalar(value):
+        return True
+    if isinstance(value, list):
+        return all(is_portable_scalar(item) for item in value)
+    return False
+
+
+def export_prefs(domain: str) -> None:
+    res = subprocess.run(
+        ["/usr/bin/defaults", "export", domain, "-"],
+        check=True,
+        capture_output=True,
+    )
+    data = plistlib.loads(res.stdout)
+
+    prefs = {
+        key: value
+        for key, value in sorted(data.items())
+        if key.startswith(ALLOWED_PREFIXES)
+        and key not in EXCLUDED_KEYS
+        and is_portable_value(value)
+    }
+    PREFS_PATH.write_text(json.dumps(prefs, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+    raw_themes = data.get("Workspace.customThemes")
+    if isinstance(raw_themes, bytes):
+        themes = json.loads(raw_themes.decode("utf-8"))
+        THEMES_PATH.write_text(json.dumps(themes, indent=2) + "\n", encoding="utf-8")
+
+
+def defaults_write_args(value: object) -> list[str]:
+    if isinstance(value, bool):
+        return ["-bool", "true" if value else "false"]
+    if isinstance(value, int):
+        return ["-int", str(value)]
+    if isinstance(value, float):
+        return ["-float", str(value)]
+    if isinstance(value, str):
+        return ["-string", value]
+    if isinstance(value, list):
+        return ["-array", *[str(item) for item in value]]
+    raise TypeError(f"Unsupported preference value type: {type(value).__name__}")
+
+
+def apply_prefs(domain: str) -> None:
+    prefs = json.loads(PREFS_PATH.read_text(encoding="utf-8"))
+    for key in sorted(prefs):
+        args = defaults_write_args(prefs[key])
+        subprocess.run(
+            ["/usr/bin/defaults", "write", domain, key, *args],
+            check=True,
+        )
+
+    if THEMES_PATH.exists():
+        themes = json.loads(THEMES_PATH.read_text(encoding="utf-8"))
+        raw = json.dumps(themes, separators=(",", ":")).encode("utf-8")
+        subprocess.run(
+            ["/usr/bin/defaults", "write", domain, "Workspace.customThemes", "-data", raw.hex()],
+            check=True,
+        )
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Export or apply Rex preferences.")
+    parser.add_argument("command", choices=["export", "apply"])
+    parser.add_argument("--domain", default="com.superlogical.rex")
+    args = parser.parse_args()
+
+    if args.command == "export":
+        export_prefs(args.domain)
+    else:
+        apply_prefs(args.domain)
+
+
+if __name__ == "__main__":
+    main()

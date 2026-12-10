@@ -263,6 +263,10 @@
               $DRY_RUN_CMD mkdir -p $HOME/Desktop/screenshots
             '';
 
+            rexPreferences = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+              $DRY_RUN_CMD ${pkgs.python3}/bin/python3 "${homeDir}/.dotfiles/rex/sync-prefs" apply
+            '';
+
             setupGitRepos = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
               mkdir -p $HOME/dev
               mygithub="https://github.com/greg-grigorjevs/"
