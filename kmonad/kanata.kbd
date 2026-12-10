@@ -94,7 +94,7 @@ empty layer for reference
   _    _    _    _    _    _    _    _    _    _    _    _    lrld _
   _    M-w  C-S-tab C-tab _    _    _    _    _    _    _    _    _    _
   _    _    lsft lalt _    _    left down up   rght _    _    _
-  _    _    _    _    _    _    _    home _    end  _    _    _
+  _    M-left M-rght _    _    _    _    home _    end  _    _    _
   _    _    _    _              _              _    _    _    _    _
 )
 
