@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 
-BIN = Path(__file__).resolve().parents[1] / '.local/bin'
+BIN = Path(__file__).resolve().parents[2] / 'bin'
 
 
 class ZbxUiTests(unittest.TestCase):

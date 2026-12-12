@@ -1,2 +1,2 @@
 #!/bin/sh
-exec "$HOME/.local/bin/herdr-workspace-picker" --record
+exec "$HOME/.dotfiles/bin/herdr-workspace-picker" --record

@@ -24,7 +24,7 @@ set -eu
 PREFIX="_popup_" # scratch sessions are named "$PREFIX$parent_session"
 WIDTH="80%"
 HEIGHT="80%"
-SELF="$HOME/.local/bin/tmux_popup"
+SELF="$HOME/.dotfiles/bin/tmux_popup"
 
 # Newest session that is not one of our scratch sessions. This is the choice
 # tmux itself makes when destroying a session moves its clients somewhere.

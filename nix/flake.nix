@@ -254,7 +254,6 @@
             ".config/rex".source = mkOutOfStoreSymlink "${homeDir}/.dotfiles/rex/.config/rex";
             ".hammerspoon".source = mkOutOfStoreSymlink "${homeDir}/.dotfiles/hammerspoon/.hammerspoon";
             ".tmux.conf".source = mkOutOfStoreSymlink "${homeDir}/.dotfiles/tmux/.tmux.conf";
-            ".local/bin".source = mkOutOfStoreSymlink "${homeDir}/.dotfiles/scripts/.local/bin";
           };
 
           # Add an activation script to create the screenshots folder

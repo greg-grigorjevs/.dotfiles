@@ -150,50 +150,50 @@ last_pane = ""
 [[keys.command]]
 key = "ctrl+alt+v"
 type = "shell"
-command = '/bin/bash "$HOME/.local/bin/herdr-focus-app" nvim'
+command = '/bin/bash "$HOME/.dotfiles/bin/herdr-focus-app" nvim'
 description = "switch to Neovim or open it in a new tab"
 
 [[keys.command]]
 key = "ctrl+alt+o"
 type = "shell"
-command = '/bin/bash "$HOME/.local/bin/herdr-focus-app" opencode'
+command = '/bin/bash "$HOME/.dotfiles/bin/herdr-focus-app" opencode'
 description = "switch to OpenCode or open it in a new tab"
 
 [[keys.command]]
 key = "ctrl+alt+l"
 type = "shell"
-command = '/bin/bash "$HOME/.local/bin/herdr-focus-app" lazygit'
+command = '/bin/bash "$HOME/.dotfiles/bin/herdr-focus-app" lazygit'
 description = "switch to lazygit or open it in a new tab"
 
 [[keys.command]]
 key = "ctrl+left"
 type = "shell"
-command = '/usr/bin/python3 "$HOME/.local/bin/herdr-navigate" left'
+command = '/usr/bin/python3 "$HOME/.dotfiles/bin/herdr-navigate" left'
 description = "navigate left (Neovim/Herdr)"
 
 [[keys.command]]
 key = "ctrl+down"
 type = "shell"
-command = '/usr/bin/python3 "$HOME/.local/bin/herdr-navigate" down'
+command = '/usr/bin/python3 "$HOME/.dotfiles/bin/herdr-navigate" down'
 description = "navigate down (Neovim/Herdr)"
 
 [[keys.command]]
 key = "ctrl+up"
 type = "shell"
-command = '/usr/bin/python3 "$HOME/.local/bin/herdr-navigate" up'
+command = '/usr/bin/python3 "$HOME/.dotfiles/bin/herdr-navigate" up'
 description = "navigate up (Neovim/Herdr)"
 
 [[keys.command]]
 key = "ctrl+right"
 type = "shell"
-command = '/usr/bin/python3 "$HOME/.local/bin/herdr-navigate" right'
+command = '/usr/bin/python3 "$HOME/.dotfiles/bin/herdr-navigate" right'
 description = "navigate right (Neovim/Herdr)"
 
 # A persistent scratch shell per workspace; Ctrl+\ detaches to hide it.
 [[keys.command]]
 key = "ctrl+backslash"
 type = "popup"
-command = 'exec "$HOME/.local/bin/herdr-popup"'
+command = 'exec "$HOME/.dotfiles/bin/herdr-popup"'
 width = "80%"
 height = "80%"
 description = "toggle workspace scratch terminal"
@@ -202,7 +202,7 @@ description = "toggle workspace scratch terminal"
 [[keys.command]]
 key = "prefix+ctrl+l"
 type = "shell"
-command = 'exec "$HOME/.local/bin/herdr-workspace-picker" --last'
+command = 'exec "$HOME/.dotfiles/bin/herdr-workspace-picker" --last'
 description = "switch to last visited workspace"
 
 # tmux: bind-key o kill-pane -a
@@ -270,12 +270,12 @@ height = "90%"
 description = "sessionizer (tmux: f)"
 
 # tmux: root C-Tab sesh picker. fzf over workspaces (script:
-# ~/.local/bin/herdr-workspace-picker) instead of the built-in Navigate view,
+# ~/.dotfiles/bin/herdr-workspace-picker) instead of the built-in Navigate view,
 # which has no fuzzy filter.
 [[keys.command]]
 key = "ctrl+tab"
 type = "popup"
-command = 'exec "$HOME/.local/bin/herdr-workspace-picker"'
+command = 'exec "$HOME/.dotfiles/bin/herdr-workspace-picker"'
 width = "50%"
 height = "90%"
 description = "fuzzy workspace picker (tmux: C-Tab sesh)"

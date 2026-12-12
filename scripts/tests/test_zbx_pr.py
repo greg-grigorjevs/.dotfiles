@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 
-SCRIPT = Path(__file__).resolve().parents[1] / '.local/bin/zbx-pr'
+SCRIPT = Path(__file__).resolve().parents[2] / 'bin/zbx-pr'
 CHANGELOG_SCRIPT = SCRIPT.with_name('zbx-changelog')
 ZB_SCRIPT = SCRIPT.with_name('zb')
 FUNCTIONS = SCRIPT.read_text().split("\nmode='current'", 1)[0]

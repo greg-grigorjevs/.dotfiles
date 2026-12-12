@@ -30,7 +30,7 @@
       "browse": {
         "type": "local",
         "command": [
-          "/Users/grigorijs.grigorjevs/.local/bin/browse",
+          "/Users/grigorijs.grigorjevs/.dotfiles/bin/browse",
           "mcp"
         ],
         "environment": {

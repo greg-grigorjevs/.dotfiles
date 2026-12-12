@@ -94,7 +94,7 @@ return {
       {
         "<leader>tg",
         function()
-          local command = vim.fn.shellescape(vim.fn.expand("~/.local/bin/lazygit-select-file"))
+          local command = vim.fn.shellescape(vim.fn.expand("~/.dotfiles/bin/lazygit-select-file"))
               .. ' --use-config-file="$HOME/.dotfiles/lazygit/.config/lazygit/config.yml,$HOME/.dotfiles/lazygit/.config/lazygit/nvim-theme.yml"'
           local file = vim.fn.expand("%:p")
           if file ~= "" and vim.bo.buftype == "" then
