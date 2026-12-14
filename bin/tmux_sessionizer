@@ -11,6 +11,21 @@ if [[ -z $selected ]]; then
 fi
 
 selected_name=$(basename "$selected" | tr . _)
+if [[ -n ${REX_BLOCK:-} || -n ${REX_SERVER:-} || ${TERM_PROGRAM:-} == rex ]]; then
+    rex=""
+    if [[ -n ${REX_BIN_DIR:-} && -x "${REX_BIN_DIR}/rex" ]]; then
+        rex="${REX_BIN_DIR}/rex"
+    elif command -v rex >/dev/null 2>&1; then
+        rex=$(command -v rex)
+    else
+        rex="/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"
+    fi
+    session_id=$("$rex" new "$selected_name" -c "$selected" --json | jq -er '.session_id') || exit $?
+    "$rex" do session.select "session_id=$session_id" >/dev/null 2>&1 \
+        || printf 'Created Rex session %s (%s). Enable Remote Control in Rex Settings -> General to auto-switch.\n' "$selected_name" "$session_id" >&2
+    exit 0
+fi
+
 if [[ -n ${HERDR_SOCKET_PATH:-} || -n ${HERDR_ACTIVE_WORKSPACE_ID:-} ]]; then
     "${HERDR_BIN_PATH:-herdr}" workspace create --cwd "$selected" --label "$selected_name" --focus || exit $?
     if [[ -n ${TMUX:-} && $(tmux display-message -p '#{socket_path}') == */herdr-popup ]]; then

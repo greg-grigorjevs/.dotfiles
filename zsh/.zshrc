@@ -215,8 +215,27 @@ function new-project() {
   local dir="$HOME/dev/$name"
   local label=${name//./_}
   local herdr=${HERDR_BIN_PATH:-herdr}
+  local rex=""
+  if [[ -n ${REX_BIN_DIR:-} && -x "${REX_BIN_DIR}/rex" ]]; then
+    rex="${REX_BIN_DIR}/rex"
+  elif command -v rex >/dev/null 2>&1; then
+    rex=$(command -v rex)
+  elif [[ -x "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex" ]]; then
+    rex="/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"
+  fi
 
   mkdir -p -- "$dir" || return
+
+  if [[ -n $rex ]] && {
+    [[ -n ${REX_BLOCK:-} || -n ${REX_SERVER:-} || ${TERM_PROGRAM:-} == rex ]] \
+    || { [[ -z ${HERDR_ENV:-} && -z ${HERDR_SOCKET_PATH:-} && -z ${HERDR_ACTIVE_WORKSPACE_ID:-} ]] && "$rex" whoami >/dev/null 2>&1; }
+  }; then
+    local session_id
+    session_id=$("$rex" new "$label" -c "$dir" --json | jq -er '.session_id') || return
+    "$rex" do session.select "session_id=$session_id" >/dev/null 2>&1 \
+      || print -u2 "Created Rex session $label ($session_id). Enable Remote Control in Rex Settings -> General to auto-switch."
+    return 0
+  fi
 
   if [[ -n ${HERDR_ENV:-} || -n ${HERDR_SOCKET_PATH:-} || -n ${HERDR_ACTIVE_WORKSPACE_ID:-} ]]; then
     "$herdr" workspace create --cwd "$dir" --label "$label" --focus || return
@@ -238,6 +257,11 @@ function new-project() {
 export PATH="/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin":$PATH
 export PATH="/opt/homebrew/bin:/opt/homebrew/sbin:$PATH"
 export PATH="/Applications/kitty.app/Contents/MacOS":$PATH # makes kitty command work
+if [[ -n ${REX_BIN_DIR:-} ]]; then
+  export PATH="$REX_BIN_DIR:$PATH"
+elif [[ -d "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS" ]]; then
+  export PATH="/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS:$PATH"
+fi
 export PATH="$HOME/.local/bin":$PATH
 export PATH="$HOME/bin":$PATH
 export PATH="$HOME/.composer/vendor/bin":$PATH
@@ -294,10 +318,10 @@ export PATH="$BUN_INSTALL/bin:$PATH"
 # Names the current tab after the running command, tmux-style.
 [[ -n ${HERDR_PANE_ID:-} ]] && source "$HOME/.dotfiles/herdr/plugins/tab-autoname/hook.zsh"
 
-case ${HERDR_START_APP:-} in
-  nvim) unset HERDR_START_APP; nvim ;;
-  opencode) unset HERDR_START_APP; opencode ;;
-  lazygit) unset HERDR_START_APP; lazygit ;;
+case ${REX_START_APP:-${HERDR_START_APP:-}} in
+  nvim) unset REX_START_APP HERDR_START_APP; nvim ;;
+  opencode) unset REX_START_APP HERDR_START_APP; opencode ;;
+  lazygit) unset REX_START_APP HERDR_START_APP; lazygit ;;
 esac
 
 

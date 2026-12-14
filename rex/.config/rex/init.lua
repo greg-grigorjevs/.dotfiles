@@ -12,15 +12,8 @@ rex.action{
 }
 
 -- =============================================================================
--- tmux (non-conflicting bindings and repeat mode)
+-- tmux (non-conflicting bindings)
 -- =============================================================================
-rex.mode("repeat", { exclusive = true })
-rex.bind("ctrl+a>ctrl+r", "client.mode.enter", { name = "repeat" })
-rex.bind("repeat/enter", "client.mode.exit")
-rex.bind("repeat/escape", "client.mode.exit")
-rex.bind("repeat/n", "client.tab.next")
-rex.bind("repeat/p", "client.tab.previous")
-
 rex.bind("ctrl+a>o", "pane.close_others")
 rex.bind("ctrl+a>shift+o", "client.tab.close_others")
 rex.bind("ctrl+a>ctrl+a", "pane.send_key", { key = "ctrl+a" })
@@ -39,6 +32,7 @@ rex.bind("ctrl+a>up", "pane.focus", { direction = "up" })
 rex.bind("ctrl+a>right", "pane.focus", { direction = "right" })
 rex.bind("ctrl+a>x", "pane.close")
 rex.bind("ctrl+a>z", "pane.zoom")
+rex.bind("ctrl+a>[", "pane.copy_mode.enter")
 rex.bind("ctrl+a>r", "client.mode.enter", { name = "resize" })
 rex.bind("resize/left", "pane.resize", { direction = "left" })
 rex.bind("resize/down", "pane.resize", { direction = "down" })
@@ -276,3 +270,426 @@ rex.bind("alt+left", "pane.send_key", { key = "alt+left" })
 rex.bind("alt+right", "pane.send_key", { key = "alt+right" })
 rex.bind("cmd+left", "pane.send_key", { key = "home" })
 rex.bind("cmd+right", "pane.send_key", { key = "end" })
+
+-- =============================================================================
+-- Custom commands (migrated from Herdr)
+-- =============================================================================
+local VIM_NAMES = { nvim = true, vim = true, view = true, nvimdiff = true, vimdiff = true }
+local STATUS_PRIORITY = { blocked = 5, error = 4, working = 3, done = 2, idle = 1 }
+
+local function basename(p)
+  if type(p) ~= "string" or p == "" then return nil end
+  p = p:gsub("/+$", "")
+  if p == "" then return "/" end
+  return p:match("([^/]+)$")
+end
+
+local function proc_matches_any(proc_entry, names)
+  if type(proc_entry) ~= "table" then return false end
+  for _, field in ipairs({ "name", "argv0", "invoked_path", "script" }) do
+    local val = proc_entry[field]
+    if type(val) == "string" and val ~= "" then
+      local b = basename(val)
+      if field == "argv0" and b then
+        b = b:gsub("^%-", "")
+      end
+      if b and names[b] then
+        return true
+      end
+    end
+  end
+  return false
+end
+
+local function terminal_call(block_id, method, extra)
+  local call_args = { block_id = block_id }
+  if extra then
+    for k, v in pairs(extra) do
+      call_args[k] = v
+    end
+  end
+  return rex.block.call("com.superlogical.terminal", method, call_args)
+end
+
+local function is_vim_block(block_id)
+  local proc = terminal_call(block_id, "process")
+  return proc ~= nil and proc.foreground ~= nil and proc_matches_any(proc.foreground, VIM_NAMES)
+end
+
+local function url_decode(str)
+  return (str:gsub("%%(%x%x)", function(hex)
+    return string.char(tonumber(hex, 16))
+  end))
+end
+
+local function block_cwd(block_id)
+  local home = os.getenv("HOME")
+  if not block_id then return home end
+  local proc = terminal_call(block_id, "process")
+  if proc then
+    if proc.foreground and type(proc.foreground.cwd) == "string" and proc.foreground.cwd ~= "" then
+      return proc.foreground.cwd
+    end
+    for _, a in ipairs(proc.ancestors or {}) do
+      if type(a.cwd) == "string" and a.cwd ~= "" then
+        return a.cwd
+      end
+    end
+  end
+  local pwd_res = terminal_call(block_id, "pwd")
+  if pwd_res and type(pwd_res.pwd) == "string" and pwd_res.pwd ~= "" then
+    local p = pwd_res.pwd
+    if p:sub(1, 7) == "file://" then
+      p = url_decode(p:gsub("^file://[^/]*", ""))
+    end
+    if p ~= "" then return p end
+  end
+  return (proc and proc.home) or home
+end
+
+rex.action{
+  name  = "focus_app",
+  title = "Focus or Open App",
+  args  = { app = "string" },
+  run   = function(ctx, args)
+    local targets = { [args.app] = true }
+    if args.app == "nvim" then targets.nvimdiff = true end
+
+    local view = rex.session.view{}
+    if not view then return end
+
+    local ordered_windows = {}
+    for _, w in ipairs(view.windows or {}) do
+      if w.window_id == view.active_window_id then
+        table.insert(ordered_windows, 1, w)
+      else
+        table.insert(ordered_windows, w)
+      end
+    end
+
+    for _, w in ipairs(ordered_windows) do
+      for _, layer in ipairs(w.layers or {}) do
+        for _, blk in ipairs(layer.blocks or {}) do
+          if blk.creator_name == "com.superlogical.terminal" then
+            local proc = terminal_call(blk.block_id, "process")
+            if proc then
+              local matched = proc.foreground ~= nil and proc_matches_any(proc.foreground, targets)
+              if not matched then
+                for _, a in ipairs(proc.ancestors or {}) do
+                  if proc_matches_any(a, targets) then
+                    matched = true
+                    break
+                  end
+                end
+              end
+              if matched then
+                local _, ferr = rex.session.focus_block{ block_id = blk.block_id }
+                if ferr ~= nil then error(ferr, 0) end
+                return
+              end
+            end
+          end
+        end
+      end
+    end
+
+    local cwd = block_cwd(ctx.block_id)
+    local _, werr = rex.session.new_window{
+      focus = true,
+      layout = rex.layout.block{
+        flavor = "com.superlogical.terminal.shell",
+        options = {
+          cwd = cwd,
+          env = { REX_START_APP = args.app },
+        },
+      },
+    }
+    if werr ~= nil then error(werr, 0) end
+  end,
+}
+
+rex.bind("ctrl+alt+v", "focus_app", { app = "nvim" })
+rex.bind("ctrl+alt+o", "focus_app", { app = "opencode" })
+rex.bind("ctrl+alt+l", "focus_app", { app = "lazygit" })
+
+rex.action{
+  name  = "navigate",
+  title = "Navigate Pane (Neovim/Rex)",
+  args  = { direction = "string" },
+  run   = function(ctx, args)
+    if ctx.block_id and is_vim_block(ctx.block_id) then
+      rex.client.queue("pane.send_key", { key = "ctrl+" .. args.direction })
+    else
+      rex.client.queue("pane.focus", { direction = args.direction })
+    end
+  end,
+}
+
+rex.bind("ctrl+left", "navigate", { direction = "left" })
+rex.bind("ctrl+down", "navigate", { direction = "down" })
+rex.bind("ctrl+up", "navigate", { direction = "up" })
+rex.bind("ctrl+right", "navigate", { direction = "right" })
+
+rex.action{
+  name  = "toggle_scratch",
+  title = "Toggle Scratch Terminal",
+  run   = function(ctx, args)
+    local view = rex.session.view{}
+    if not view or not view.active_window_id then return end
+
+    local win
+    for _, w in ipairs(view.windows or {}) do
+      if w.window_id == view.active_window_id then
+        win = w
+        break
+      end
+    end
+    if not win then return end
+
+    local scratch_layer
+    for _, layer in ipairs(win.layers or {}) do
+      if layer.kind == "floating" then
+        for _, blk in ipairs(layer.blocks or {}) do
+          if blk.label == "scratch" then
+            scratch_layer = layer
+            break
+          end
+        end
+        if scratch_layer then break end
+      end
+    end
+
+    if scratch_layer then
+      if scratch_layer.state == "minimized" then
+        local _, serr = rex.session.set_layer_state{
+          layer_id = scratch_layer.layer_id,
+          state = "normal",
+          focus = true,
+        }
+        if serr ~= nil then error(serr, 0) end
+      else
+        local focused_in_scratch = false
+        for _, blk in ipairs(scratch_layer.blocks or {}) do
+          if blk.block_id == win.focused_block_id then
+            focused_in_scratch = true
+            break
+          end
+        end
+        if focused_in_scratch then
+          local _, serr = rex.session.set_layer_state{
+            layer_id = scratch_layer.layer_id,
+            state = "minimized",
+          }
+          if serr ~= nil then error(serr, 0) end
+        else
+          local _, serr = rex.session.set_layer_state{
+            layer_id = scratch_layer.layer_id,
+            state = "normal",
+            focus = true,
+          }
+          if serr ~= nil then error(serr, 0) end
+        end
+      end
+      return
+    end
+
+    local cwd = block_cwd(ctx.block_id)
+    local _, lerr = rex.session.new_layer{
+      window_id = win.window_id,
+      bounds = { 0.1, 0.1, 0.8, 0.8 },
+      focus = true,
+      layout = rex.layout.block{
+        flavor = "com.superlogical.terminal.shell",
+        label = "scratch",
+        options = { cwd = cwd },
+      },
+    }
+    if lerr ~= nil then error(lerr, 0) end
+  end,
+}
+
+rex.bind("ctrl+\\", "toggle_scratch")
+
+rex.action{
+  name  = "last_session",
+  title = "Switch to Last Session",
+  run   = function(ctx, args)
+    local res = rex.call("focus_history.reverse", { not_session_id = ctx.session_id })
+    if res and res.reversed and res.session_id then
+      rex.client.queue("session.select", {
+        session_id = res.session_id,
+        window_id = res.window_id,
+      })
+    end
+  end,
+}
+
+rex.bind("ctrl+a>ctrl+l", "last_session")
+
+rex.action{
+  name  = "restart_nvim",
+  title = "Restart Neovim",
+  run   = function(ctx, args)
+    if not ctx.block_id then return end
+    local proc = terminal_call(ctx.block_id, "process")
+    if not proc then return end
+
+    local pids = {}
+    local seen = {}
+    local function collect_if_nvim(entry)
+      if type(entry) ~= "table" or not entry.pid or seen[entry.pid] then return end
+      for _, field in ipairs({ "name", "argv0", "invoked_path" }) do
+        local val = entry[field]
+        local bname = basename(val)
+        if bname and bname:find("nvim", 1, true) then
+          seen[entry.pid] = true
+          table.insert(pids, entry.pid)
+          return
+        end
+      end
+    end
+
+    collect_if_nvim(proc.foreground)
+    for _, a in ipairs(proc.ancestors or {}) do
+      collect_if_nvim(a)
+    end
+
+    if #pids > 0 then
+      for _, pid in ipairs(pids) do
+        rex.exec({ "kill", "-9", tostring(pid) })
+      end
+      terminal_call(ctx.block_id, "write", { data = "nvim\r" })
+    end
+  end,
+}
+
+rex.bind("ctrl+a>ctrl+r", "restart_nvim")
+
+rex.action{
+  name  = "sessionizer",
+  title = "Sessionizer…",
+  run   = function(ctx, args)
+    local res, err = rex.exec({
+      "/bin/sh",
+      "-c",
+      'find "$HOME/dev/work" "$HOME/dev" "$HOME/work" "$HOME/work/zbx/branches" "$HOME/work/zbx" "$HOME/work/zbx/branches/feature" "$HOME" "$HOME/dev/personal" "$HOME/dev/projects" "$HOME/.dotfiles/nvim/.config" -mindepth 1 -maxdepth 1 -type d -exec stat -f "%B %N" {} + 2>/dev/null | sort -rn | cut -d " " -f 2-',
+    })
+    if not res then error(err, 0) end
+
+    local home = os.getenv("HOME")
+    local items = {}
+    local seen = {}
+    for line in (res.stdout .. "\n"):gmatch("([^\r\n]*)\r?\n") do
+      local dir = line:gsub("/+$", "")
+      if dir ~= "" and not seen[dir] then
+        seen[dir] = true
+        local subtitle = dir
+        if home and dir:sub(1, #home + 1) == home .. "/" then
+          subtitle = "~" .. dir:sub(#home + 1)
+        end
+        table.insert(items, {
+          id = dir,
+          title = basename(dir) or dir,
+          subtitle = subtitle,
+          icon = "folder",
+        })
+        if #items >= 2000 then break end
+      end
+    end
+
+    local dir = rex.ui.pick{
+      title = "Sessionizer",
+      placeholder = "Filter directories…",
+      items = items,
+    }
+    if dir == nil then return end
+
+    local label = (basename(dir) or "session"):gsub("%.", "_")
+    local created, cerr = rex.call("session.create", {
+      label = label,
+      initial_windows = {
+        {
+          layout = rex.layout.block{
+            flavor = "com.superlogical.terminal.shell",
+            options = { cwd = dir },
+          },
+        },
+      },
+    })
+    if cerr ~= nil then error(cerr, 0) end
+    rex.client.queue("session.select", { session_id = created.session_id })
+  end,
+}
+
+rex.bind("ctrl+a>f", "sessionizer")
+
+rex.action{
+  name  = "session_picker",
+  title = "Switch Session…",
+  run   = function(ctx, args)
+    local listed = rex.call("session.list")
+    if not listed or not listed.sessions then return end
+
+    local items = {}
+    for _, s in ipairs(listed.sessions) do
+      local prefix = (s.session_id == ctx.session_id) and "* " or ""
+      local label = (s.label ~= nil and s.label ~= "") and s.label or "(unnamed)"
+      local title = prefix .. label
+
+      local detail = nil
+      local v = rex.session.view{ session_id = s.session_id }
+      if v then
+        local tabs = #(v.windows or {})
+        local panes = 0
+        local best_status = nil
+        local best_prio = 0
+        for _, w in ipairs(v.windows or {}) do
+          for _, layer in ipairs(w.layers or {}) do
+            for _, blk in ipairs(layer.blocks or {}) do
+              panes = panes + 1
+              if blk.creator_name == "com.superlogical.terminal" then
+                local st = rex.block.call("com.superlogical.terminal", "program_status", {
+                  session_id = s.session_id,
+                  block_id = blk.block_id,
+                })
+                if st and st.records then
+                  for _, r in ipairs(st.records) do
+                    local prio = STATUS_PRIORITY[r.state] or 0
+                    if prio > best_prio then
+                      best_prio = prio
+                      best_status = r.state
+                    end
+                  end
+                end
+              end
+            end
+          end
+        end
+        local tab_word = (tabs == 1) and "tab" or "tabs"
+        local pane_word = (panes == 1) and "pane" or "panes"
+        detail = string.format("%d %s · %d %s", tabs, tab_word, panes, pane_word)
+        if best_status then
+          detail = detail .. " · " .. best_status
+        end
+      end
+
+      table.insert(items, {
+        id = s.session_id,
+        title = title,
+        detail = detail,
+        icon = "terminal",
+      })
+    end
+
+    local chosen = rex.ui.pick{
+      title = "Switch Session",
+      placeholder = "Filter sessions…",
+      items = items,
+    }
+    if chosen ~= nil then
+      rex.client.queue("session.select", { session_id = chosen })
+    end
+  end,
+}
+
+rex.bind("ctrl+tab", "session_picker")

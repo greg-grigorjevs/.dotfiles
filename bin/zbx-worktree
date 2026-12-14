@@ -372,8 +372,22 @@ else
   fi
 fi
 
+use_rex=false
 use_herdr=false
-if [[ -n ${HERDR_SOCKET_PATH:-} || -n ${HERDR_ACTIVE_WORKSPACE_ID:-} ]]; then
+rex_bin=""
+if [[ -n ${REX_BLOCK:-} || -n ${REX_SERVER:-} || ${TERM_PROGRAM:-} == rex ]]; then
+  use_rex=true
+  if [[ -n ${REX_BIN_DIR:-} && -x "${REX_BIN_DIR}/rex" ]]; then
+    rex_bin="${REX_BIN_DIR}/rex"
+  elif command -v rex >/dev/null 2>&1; then
+    rex_bin=$(command -v rex)
+  elif [[ -x "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex" ]]; then
+    rex_bin="/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"
+  else
+    die 'rex is required but was not found'
+  fi
+  command -v jq >/dev/null 2>&1 || die 'jq is required for Rex session creation'
+elif [[ -n ${HERDR_SOCKET_PATH:-} || -n ${HERDR_ACTIVE_WORKSPACE_ID:-} ]]; then
   use_herdr=true
   command -v "${HERDR_BIN_PATH:-herdr}" >/dev/null 2>&1 || die 'herdr is required but was not found in PATH'
 else
@@ -410,7 +424,7 @@ setup_worktree() {
   if ! git -C "$repo_root" config --get-all "remote.$remote.fetch" | grep -Fxq "$feature_fetch_ref"; then
     git -C "$repo_root" remote set-branches --add "$remote" "feature/$branch"
   fi
-  if [[ "$use_herdr" == false ]]; then
+  if [[ "$use_rex" == false && "$use_herdr" == false ]]; then
     # Dots are treated specially in tmux targets, so use underscores in session names.
     session=${branch//./_}
     if ! tmux has-session -t "=$session" 2>/dev/null; then
@@ -430,6 +444,17 @@ if [[ "$all_versions" == true ]]; then
 fi
 
 session=${target_branches[0]//./_}
+if [[ "$use_rex" == true ]]; then
+  session_id=$(
+    "$rex_bin" new "$session" \
+      -c "$(dirname "$repo_root")/${target_branches[0]}" --json \
+      | jq -er '.session_id'
+  )
+  "$rex_bin" do session.select "session_id=$session_id" >/dev/null 2>&1 \
+    || printf 'Created Rex session %s (%s). Enable Remote Control in Rex Settings -> General to auto-switch.\n' "$session" "$session_id" >&2
+  exit 0
+fi
+
 if [[ "$use_herdr" == true ]]; then
   "${HERDR_BIN_PATH:-herdr}" workspace create \
     --cwd "$(dirname "$repo_root")/${target_branches[0]}" --label "$session" --focus

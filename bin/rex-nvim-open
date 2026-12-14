@@ -1,0 +1,58 @@
+#!/bin/bash
+set -euo pipefail
+
+export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.dotfiles/bin:$HOME/.local/bin:$PATH"
+
+file=${1:-}
+fragment=${2:-}
+
+if [[ -z "$file" || ! -e "$file" ]]; then
+    exit 0
+fi
+
+line=""
+if [[ -n "$fragment" && "$fragment" =~ ^L?([0-9]+) ]]; then
+    line="${BASH_REMATCH[1]}"
+fi
+
+rex=""
+if [[ -n ${REX_BIN_DIR:-} && -x "${REX_BIN_DIR}/rex" ]]; then
+    rex="${REX_BIN_DIR}/rex"
+elif command -v rex >/dev/null 2>&1; then
+    rex=$(command -v rex)
+else
+    rex="/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"
+fi
+
+jq=$(command -v jq)
+
+tab_dir=$(dirname "$file")
+tab_label=$(basename "$file")
+
+nvim_cmd=(nvim)
+if [[ -n "$line" ]]; then
+    nvim_cmd+=("+$line")
+fi
+nvim_cmd+=("$file")
+
+if [[ -n ${REX_BLOCK:-} ]]; then
+    exec "$rex" window new "$tab_label" -c "$tab_dir" -- "${nvim_cmd[@]}"
+fi
+
+session_id=$(
+    "$rex" client ls --json 2>/dev/null | "$jq" -r '
+        [.clients[]? | select(.info.kind == "app") | .session_ids[]?][0] // empty
+    ' || true
+)
+
+if [[ -z "$session_id" ]]; then
+    session_id=$(
+        "$rex" ls --json 2>/dev/null | "$jq" -r '.sessions[0].session_id // empty' || true
+    )
+fi
+
+if [[ -n "$session_id" ]]; then
+    exec "$rex" window new "$tab_label" -s "$session_id" -c "$tab_dir" -- "${nvim_cmd[@]}"
+fi
+
+exec "$rex" new "$tab_label" -c "$tab_dir" -- "${nvim_cmd[@]}"
