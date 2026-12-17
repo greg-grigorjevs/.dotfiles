@@ -2,7 +2,7 @@
 set -euo pipefail
 
 DEFAULT_REVIEWER='HunterCRS'
-TRANSLATION_COMMENT='(1) No translation string changes'
+TRANSLATION_COMMENT='*(1)* No translation string changes'
 
 usage() {
   cat <<'EOF'
@@ -559,8 +559,8 @@ add_translation_comment_if_needed() {
     return 1
   fi
 
-  if jq -e --arg note "$TRANSLATION_COMMENT" \
-    'any(.[]?; (.body // "") == $note)' "$tmp_dir/jira-comments.json" >/dev/null; then
+  if jq -e --arg note "$TRANSLATION_COMMENT" --arg legacy '(1) No translation string changes' \
+    'any(.[]?; (.body // "") == $note or (.body // "") == $legacy)' "$tmp_dir/jira-comments.json" >/dev/null; then
     printf 'Jira translation note already exists; not adding a duplicate.\n'
     return 0
   fi

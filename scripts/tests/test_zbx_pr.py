@@ -129,6 +129,63 @@ assign_jira_ticket
         self.assertIn('could not assign Jira ticket', result.stderr)
 
 
+class TranslationCommentTests(unittest.TestCase):
+    def run_translation_comment(self, existing_comments):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'comments.json').write_text(json.dumps({
+                'comments': existing_comments,
+                'total': len(existing_comments),
+            }))
+            env = dict(os.environ, TEST_DIR=directory)
+            result = subprocess.run(['bash', '-c', FUNCTIONS + r'''
+tmp_dir=$TEST_DIR
+jira_url=https://jira.invalid
+ticket_key=ZBX-123
+api_request() {
+  printf '%s %s\n' "$2" "$3" >> "$tmp_dir/requests"
+  case "$2 $3" in
+    'GET https://jira.invalid/rest/api/2/issue/ZBX-123/comment?startAt=0&maxResults=100')
+      cp "$tmp_dir/comments.json" "$5"
+      printf '200'
+      ;;
+    'POST https://jira.invalid/rest/api/2/issue/ZBX-123/comment')
+      cp "$4" "$tmp_dir/posted.json"
+      printf '{}' > "$5"
+      printf '201'
+      ;;
+    *) return 1 ;;
+  esac
+}
+add_translation_comment_if_needed
+'''], env=env, capture_output=True, text=True)
+            requests = (root / 'requests').read_text().splitlines()
+            posted = json.loads((root / 'posted.json').read_text()) if (root / 'posted.json').exists() else None
+            return result, requests, posted
+
+    def test_posts_bold_translation_comment_when_missing(self):
+        result, requests, posted = self.run_translation_comment([])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(requests, [
+            'GET https://jira.invalid/rest/api/2/issue/ZBX-123/comment?startAt=0&maxResults=100',
+            'POST https://jira.invalid/rest/api/2/issue/ZBX-123/comment',
+        ])
+        self.assertEqual(posted, {
+            'body': '*(1)* No translation string changes',
+            'visibility': {'type': 'role', 'value': 'Developers'},
+        })
+
+    def test_skips_posting_when_bold_or_legacy_comment_exists(self):
+        for body in ['*(1)* No translation string changes', '(1) No translation string changes']:
+            with self.subTest(body=body):
+                result, requests, posted = self.run_translation_comment([{'body': body}])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(requests, [
+                    'GET https://jira.invalid/rest/api/2/issue/ZBX-123/comment?startAt=0&maxResults=100',
+                ])
+                self.assertIsNone(posted)
+
+
 class ChangelogTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
