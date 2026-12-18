@@ -1,0 +1,18 @@
+export const theme = {
+  bg: "#0f1115",
+  panelBg: "#151922",
+  selectedBg: "#22293a",
+  headerBg: "#131720",
+  border: "#2a3142",
+  focusBorder: "#7aa2f7",
+  text: "#e6e9ef",
+  muted: "#8b93a6",
+  dim: "#565e72",
+  accent: "#7aa2f7",
+  green: "#73daca",
+  yellow: "#e0af68",
+  red: "#f7768e",
+  orange: "#ff9e64",
+  purple: "#bb9af7",
+  cyan: "#7dcfff",
+} as const;

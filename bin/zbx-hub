@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+resolve_bun() {
+  local candidate
+  for candidate in \
+    "$(command -v bun 2>/dev/null || true)" \
+    "/opt/homebrew/bin/bun" \
+    "$HOME/.bun/bin/bun"
+  do
+    if [[ -n "$candidate" && -x "$candidate" ]]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+bun_bin=$(resolve_bun || true)
+if [[ -z "$bun_bin" ]]; then
+  printf 'zbx-hub: bun was not found in PATH, /opt/homebrew/bin/bun, or ~/.bun/bin/bun\n' >&2
+  exit 127
+fi
+
+script_path=${BASH_SOURCE[0]}
+while [[ -L "$script_path" ]]; do
+  script_dir=$(cd -P "$(dirname "$script_path")" && pwd)
+  script_path=$(readlink "$script_path")
+  [[ "$script_path" != /* ]] && script_path="$script_dir/$script_path"
+done
+bin_dir=$(cd -P "$(dirname "$script_path")" && pwd)
+hub_dir=$(cd -P "$bin_dir/../zbx-hub" && pwd)
+
+export ZBX_HUB_ORIG_CWD="${ZBX_HUB_ORIG_CWD:-$PWD}"
+cd "$hub_dir"
+exec "$bun_bin" run src/cli.ts "$@"
