@@ -1,6 +1,5 @@
 use ratatui::style::Color;
 
-pub const BG: Color = Color::Rgb(0x0f, 0x11, 0x15);
 pub const PANEL_BG: Color = Color::Rgb(0x15, 0x19, 0x22);
 pub const SELECTED_BG: Color = Color::Rgb(0x22, 0x29, 0x3a);
 pub const HEADER_BG: Color = Color::Rgb(0x13, 0x17, 0x20);

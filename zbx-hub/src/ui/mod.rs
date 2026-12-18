@@ -250,7 +250,7 @@ impl AppState {
 
 pub fn render(frame: &mut Frame, state: &mut AppState) {
     let area = frame.area();
-    frame.render_widget(Block::default().style(Style::default().bg(theme::BG)), area);
+    frame.render_widget(Block::default().style(Style::default().bg(theme::PANEL_BG)), area);
 
     let show_search = state.search_focused || !state.query.is_empty();
     let constraints = if show_search {
@@ -924,6 +924,7 @@ mod tests {
 
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use ratatui::backend::TestBackend;
+    use ratatui::style::Color;
     use ratatui::Terminal;
     use rusqlite::Connection;
 
@@ -934,6 +935,7 @@ mod tests {
         Ticket, TicketComment, TicketRelation, WorkspaceSession, WorktreeInfo,
     };
     use crate::types::DataSource;
+    use crate::ui::theme;
 
     use super::{handle_key_event, render, AppEvent, AppState, DetailTab};
 
@@ -1195,5 +1197,44 @@ mod tests {
 
         send(KeyCode::Esc, KeyModifiers::NONE, &mut state);
         assert!(state.query.is_empty());
+    }
+
+    #[test]
+    fn split_pane_gutter_uses_panel_background() {
+        let mut state = AppState::new(sample_snapshot());
+        let backend = TestBackend::new(120, 24);
+        let mut terminal = Terminal::new(backend).expect("test terminal");
+
+        terminal
+            .draw(|f| render(f, &mut state))
+            .expect("render should succeed");
+
+        let buf = terminal.backend().buffer();
+        let gutter_x = (0..120)
+            .find(|&x| {
+                buf[(x, 2)].symbol() == " "
+                    && x > 0
+                    && buf[(x - 1, 2)].symbol() == "╮"
+                    && x + 1 < 120
+                    && buf[(x + 1, 2)].symbol() == "╭"
+            })
+            .expect("1-column gutter between task list and detail pane");
+
+        for y in 2..22 {
+            assert_eq!(
+                buf[(gutter_x, y)].bg,
+                theme::PANEL_BG,
+                "gutter cell ({gutter_x}, {y}) should match PANEL_BG"
+            );
+            for x in 0..120 {
+                let bg = buf[(x, y)].bg;
+                assert_ne!(bg, Color::Rgb(0x0f, 0x11, 0x15));
+                assert_ne!(bg, Color::Black);
+                assert!(
+                    bg == theme::PANEL_BG || bg == theme::SELECTED_BG,
+                    "unexpected bg {bg:?} at ({x}, {y})"
+                );
+            }
+        }
     }
 }
