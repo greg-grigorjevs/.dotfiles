@@ -27,7 +27,7 @@ zbx-hub focus <KEY> [V]  # Focus (or create) workspace for a ticket/version
 | Key | Action |
 |-----|--------|
 | `j` / `k` / `↑` / `↓` | Move selection (`g` / `G` top/bottom) |
-| `/` | Fuzzy search across key, summary, status, branches, PRs, agents |
+| `/` | Fuzzy search across key, summary, status, branches, PRs, agents (`↑`/`↓`, `Tab`, `Ctrl+d`, `Enter` work while typing; `Esc` exits search keeping query) |
 | `f` | Cycle filter (`all` → `attention` → `assigned` → `review` → `watched` → `local`) |
 | `1` / `2` / `3` / `Tab` | Switch detail tab (`Overview`, `Code`, `Sessions`) |
 | `Ctrl+d` / `Ctrl+u` | Scroll detail pane down / up |

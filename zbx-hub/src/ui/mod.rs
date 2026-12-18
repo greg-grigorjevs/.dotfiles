@@ -496,7 +496,11 @@ fn render_footer(frame: &mut Frame, area: Rect, state: &AppState) {
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    let hint = "j/k move · / search · f filter · 1-3 tabs · ⏎ open · v ver · l lazygit · o jira · p pr · m read · x close · r sync · q quit";
+    let hint = if state.search_focused {
+        "type to filter · ↑/↓ move · Tab/S-Tab tabs · Ctrl+d scroll · Ctrl+u clear · ⏎ open · Esc done"
+    } else {
+        "j/k move · / search · f filter · 1-3 tabs · ⏎ open · v ver · l lazygit · o jira · p pr · m read · x close · r sync · q quit"
+    };
     let inner_w = inner.width as usize;
 
     let mut spans = Vec::new();
@@ -609,24 +613,33 @@ fn handle_key_event(
 
     if state.search_focused {
         match key.code {
-            KeyCode::Esc | KeyCode::Enter => {
+            KeyCode::Esc => {
                 state.search_focused = false;
+                return;
             }
             KeyCode::Char('u') if ctrl => {
                 state.query.clear();
                 state.detail_scroll = 0;
+                return;
             }
             KeyCode::Backspace => {
                 state.query.pop();
                 state.detail_scroll = 0;
+                return;
             }
             KeyCode::Char(c) if !ctrl && !key.modifiers.contains(KeyModifiers::ALT) => {
                 state.query.push(c);
                 state.detail_scroll = 0;
+                return;
             }
-            _ => {}
+            KeyCode::Down
+            | KeyCode::Up
+            | KeyCode::Tab
+            | KeyCode::BackTab
+            | KeyCode::Enter => {}
+            KeyCode::Char('d') if ctrl => {}
+            _ => return,
         }
-        return;
     }
 
     match key.code {
@@ -905,9 +918,16 @@ pub fn run_tui(db: &Connection, config: &HubConfig) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
+    use rusqlite::Connection;
 
+    use crate::config::HubConfig;
     use crate::types::{
         AgentSource, AgentState, AgentStatus, BuildResult, HubSnapshot, JenkinsBuildInfo,
         JenkinsJobName, PullRequestInfo, SourceSyncStatus, StatusChange, TaskRecord,
@@ -915,7 +935,7 @@ mod tests {
     };
     use crate::types::DataSource;
 
-    use super::{render, AppState, DetailTab};
+    use super::{handle_key_event, render, AppEvent, AppState, DetailTab};
 
     fn sample_snapshot() -> HubSnapshot {
         let ticket = Ticket {
@@ -1062,5 +1082,118 @@ mod tests {
                     .expect("render should succeed");
             }
         }
+    }
+
+    fn sample_config() -> HubConfig {
+        HubConfig {
+            hub_dir: PathBuf::new(),
+            db_path: PathBuf::new(),
+            snapshot_path: PathBuf::new(),
+            agents_dir: PathBuf::new(),
+            jira_url: String::new(),
+            jira_user: String::new(),
+            jira_keychain_service: String::new(),
+            bitbucket_url: String::new(),
+            bitbucket_project: String::new(),
+            bitbucket_repo: String::new(),
+            bitbucket_user: String::new(),
+            bitbucket_keychain_service: String::new(),
+            jenkins_url: String::new(),
+            jenkins_user: String::new(),
+            jenkins_keychain_service: String::new(),
+            jenkins_jobs: vec![],
+            insecure_tls: false,
+            repo_candidates: vec![],
+            adapter: String::new(),
+            sync_interval_ms: 60_000,
+            original_cwd: PathBuf::new(),
+        }
+    }
+
+    #[test]
+    fn search_focused_passes_through_navigation_tabs_scroll_and_enter() {
+        let mut snapshot = sample_snapshot();
+        let mut second = snapshot.tasks[0].clone();
+        second.key = "ZBX-28002".to_string();
+        second.worktrees = vec![];
+        second.sessions = vec![];
+        second.attention_priority = 80;
+        snapshot.tasks.push(second);
+
+        let mut state = AppState::new(snapshot);
+        state.search_focused = true;
+        let db = Connection::open_in_memory().expect("in-memory db");
+        let cfg = sample_config();
+        let (tx, rx) = mpsc::channel::<AppEvent>();
+
+        let send = |code: KeyCode, modifiers: KeyModifiers, state: &mut AppState| {
+            handle_key_event(KeyEvent::new(code, modifiers), state, &db, &cfg, &tx);
+        };
+
+        for ch in ['j', '1', '/'] {
+            send(KeyCode::Char(ch), KeyModifiers::NONE, &mut state);
+        }
+        assert_eq!(state.query, "j1/");
+        assert_eq!(state.selected_key.as_deref(), Some("ZBX-28001"));
+        assert_eq!(state.active_tab, DetailTab::Overview);
+
+        send(KeyCode::Char('u'), KeyModifiers::CONTROL, &mut state);
+        assert!(state.query.is_empty());
+
+        for ch in ['2', '8', '0', '0'] {
+            send(KeyCode::Char(ch), KeyModifiers::NONE, &mut state);
+        }
+        send(KeyCode::Backspace, KeyModifiers::NONE, &mut state);
+        assert_eq!(state.query, "280");
+
+        send(KeyCode::Down, KeyModifiers::NONE, &mut state);
+        assert_eq!(state.selected_key.as_deref(), Some("ZBX-28002"));
+        assert!(state.search_focused);
+
+        send(KeyCode::Up, KeyModifiers::NONE, &mut state);
+        assert_eq!(state.selected_key.as_deref(), Some("ZBX-28001"));
+
+        send(KeyCode::Down, KeyModifiers::NONE, &mut state);
+        assert_eq!(state.selected_key.as_deref(), Some("ZBX-28002"));
+
+        send(KeyCode::Tab, KeyModifiers::NONE, &mut state);
+        assert_eq!(state.active_tab, DetailTab::Code);
+        assert!(state.search_focused);
+
+        send(KeyCode::BackTab, KeyModifiers::SHIFT, &mut state);
+        assert_eq!(state.active_tab, DetailTab::Overview);
+        assert!(state.search_focused);
+
+        state.detail_max_scroll = 20;
+        send(KeyCode::Char('d'), KeyModifiers::CONTROL, &mut state);
+        assert_eq!(state.detail_scroll, 8);
+        assert!(state.search_focused);
+
+        send(KeyCode::Char('q'), KeyModifiers::ALT, &mut state);
+        assert!(!state.should_quit);
+        assert_eq!(state.query, "280");
+
+        send(KeyCode::Enter, KeyModifiers::NONE, &mut state);
+        assert!(state.search_focused);
+        let ev = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("Enter should spawn task action");
+        match ev {
+            AppEvent::ActionDone { message, is_error, .. } => {
+                assert!(is_error);
+                assert!(
+                    message.contains("No worktree for ZBX-28002"),
+                    "unexpected message: {message}"
+                );
+            }
+            AppEvent::SyncDone { .. } => panic!("unexpected SyncDone event"),
+        }
+
+        send(KeyCode::Esc, KeyModifiers::NONE, &mut state);
+        assert!(!state.search_focused);
+        assert_eq!(state.query, "280");
+
+        send(KeyCode::Esc, KeyModifiers::NONE, &mut state);
+        assert!(state.query.is_empty());
     }
 }
