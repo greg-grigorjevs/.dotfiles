@@ -693,3 +693,57 @@ rex.action{
 }
 
 rex.bind("ctrl+tab", "session_picker")
+
+rex.action {
+  name  = "close_all_sessions",
+  title = "Close All Sessions…",
+  run   = function(ctx, args)
+    local listed, lerr = rex.call("session.list")
+    if lerr ~= nil then error(lerr, 0) end
+    local sessions = (listed and listed.sessions) or {}
+    local count = #sessions
+    if count == 0 then return end
+
+    local prompt_title = (count == 1) and "Close 1 session?" or string.format("Close all %d sessions?", count)
+    local confirm_title = (count == 1) and "Close 1 Session" or string.format("Close All %d Sessions", count)
+    local choice = rex.ui.pick {
+      title = prompt_title,
+      placeholder = "Confirm closing all sessions…",
+      items = {
+        { id = "cancel", title = "Cancel" },
+        { id = "confirm", title = confirm_title },
+      },
+    }
+    if choice ~= "confirm" then return end
+
+    local ids = {}
+    local current_id = nil
+    for _, s in ipairs(sessions) do
+      if s.session_id == ctx.session_id then
+        current_id = s.session_id
+      else
+        table.insert(ids, s.session_id)
+      end
+    end
+    if current_id ~= nil then
+      table.insert(ids, current_id)
+    end
+
+    local first_err = nil
+    for _, id in ipairs(ids) do
+      local _, derr = rex.call("session.destroy", { session_id = id, undoable = true })
+      if derr ~= nil and tostring(derr):find("code=conflict", 1, true) then
+        local _, aerr = rex.call("session.attach", { session_id = id })
+        if aerr == nil then
+          _, derr = rex.call("session.destroy", { session_id = id, undoable = true })
+        else
+          derr = aerr
+        end
+      end
+      if derr ~= nil and not tostring(derr):find("code=session_not_found", 1, true) then
+        first_err = first_err or derr
+      end
+    end
+    if first_err ~= nil then error(first_err, 0) end
+  end,
+}
