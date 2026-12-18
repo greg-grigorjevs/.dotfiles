@@ -1,6 +1,6 @@
 # zbx-hub
 
-Terminal-agnostic task cockpit and local sync cache built with **Bun + OpenTUI + SolidJS** (`@opentui/solid` + `bun:sqlite`).
+Terminal-agnostic task cockpit and local sync cache built with **Rust + Ratatui** (`ratatui` + `rusqlite`). Build with `cargo build --release` (the `bin/zbx-hub` wrapper builds automatically if missing).
 
 Groups all context by **ticket key** (`ZBX-*` / `ZBXNEXT-*`):
 - **Jira**: assigned & watched tickets, recent status changes, unread comments

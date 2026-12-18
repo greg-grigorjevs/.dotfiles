@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-resolve_bun() {
+resolve_cargo() {
   local candidate
   for candidate in \
-    "$(command -v bun 2>/dev/null || true)" \
-    "/opt/homebrew/bin/bun" \
-    "$HOME/.bun/bin/bun"
+    "$(command -v cargo 2>/dev/null || true)" \
+    "$HOME/.nix-profile/bin/cargo" \
+    "$HOME/.cargo/bin/cargo"
   do
     if [[ -n "$candidate" && -x "$candidate" ]]; then
       printf '%s\n' "$candidate"
@@ -15,12 +15,6 @@ resolve_bun() {
   done
   return 1
 }
-
-bun_bin=$(resolve_bun || true)
-if [[ -z "$bun_bin" ]]; then
-  printf 'zbx-hub: bun was not found in PATH, /opt/homebrew/bin/bun, or ~/.bun/bin/bun\n' >&2
-  exit 127
-fi
 
 script_path=${BASH_SOURCE[0]}
 while [[ -L "$script_path" ]]; do
@@ -31,6 +25,16 @@ done
 bin_dir=$(cd -P "$(dirname "$script_path")" && pwd)
 hub_dir=$(cd -P "$bin_dir/../zbx-hub" && pwd)
 
+bin="$hub_dir/target/release/zbx-hub"
+if [[ ! -x "$bin" ]]; then
+  cargo_bin=$(resolve_cargo || true)
+  if [[ -z "$cargo_bin" ]]; then
+    printf 'zbx-hub: binary not built (%s) and cargo was not found in PATH, ~/.nix-profile/bin/cargo, or ~/.cargo/bin/cargo\n' "$bin" >&2
+    exit 127
+  fi
+  (cd "$hub_dir" && "$cargo_bin" build --release)
+fi
+
 export ZBX_HUB_ORIG_CWD="${ZBX_HUB_ORIG_CWD:-$PWD}"
-cd "$hub_dir"
-exec "$bun_bin" run src/cli.ts "$@"
+export ZBX_HUB_DIR="$hub_dir"
+exec "$bin" "$@"

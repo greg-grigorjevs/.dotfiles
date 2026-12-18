@@ -1,0 +1,1066 @@
+pub mod format;
+pub mod task_detail;
+pub mod task_list;
+pub mod theme;
+
+use std::cmp::Ordering;
+use std::io::{self, Stdout};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crossterm::event::{
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
+    KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
+use crossterm::execute;
+use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, ListState, Padding, Paragraph};
+use ratatui::Frame;
+use rusqlite::Connection;
+use unicode_width::UnicodeWidthStr;
+
+use crate::actions::{
+    close_task_session, focus_task_workspace, open_external_url, open_lazygit_for_task,
+};
+use crate::config::HubConfig;
+use crate::db::{mark_task_read, open_db};
+use crate::fuzzy::score_task;
+use crate::sync::{build_snapshot, sync_all};
+use crate::types::{now_ms, AgentState, HubSnapshot, TaskRecord, TicketRelation};
+use crate::ui::format::{format_relative_time, truncate_width};
+use crate::ui::task_detail::{render_task_detail, DetailTab};
+use crate::ui::task_list::render_task_list;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilterMode {
+    All,
+    Attention,
+    Assigned,
+    Review,
+    Watched,
+    Local,
+}
+
+impl FilterMode {
+    pub fn next(self) -> Self {
+        match self {
+            Self::All => Self::Attention,
+            Self::Attention => Self::Assigned,
+            Self::Assigned => Self::Review,
+            Self::Review => Self::Watched,
+            Self::Watched => Self::Local,
+            Self::Local => Self::All,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Attention => "attention",
+            Self::Assigned => "assigned",
+            Self::Review => "review",
+            Self::Watched => "watched",
+            Self::Local => "local",
+        }
+    }
+
+    pub fn matches(self, task: &TaskRecord) -> bool {
+        match self {
+            Self::All => true,
+            Self::Attention => task.needs_attention,
+            Self::Assigned => task.relations.contains(&TicketRelation::Assigned),
+            Self::Review => task.relations.contains(&TicketRelation::Review),
+            Self::Watched => task.relations.contains(&TicketRelation::Watched),
+            Self::Local => !task.worktrees.is_empty() || !task.sessions.is_empty(),
+        }
+    }
+}
+
+pub enum AppEvent {
+    SyncDone {
+        result: Result<HubSnapshot, String>,
+        manual: bool,
+    },
+    ActionDone {
+        message: String,
+        is_error: bool,
+        trigger_sync: bool,
+    },
+}
+
+struct Toast {
+    message: String,
+    is_error: bool,
+    expires_at: Instant,
+}
+
+pub struct AppState {
+    pub snapshot: HubSnapshot,
+    pub query: String,
+    pub search_focused: bool,
+    pub filter_mode: FilterMode,
+    pub active_tab: DetailTab,
+    pub selected_key: Option<String>,
+    pub selected_version_index: usize,
+    pub detail_scroll: u16,
+    pub detail_max_scroll: u16,
+    pub syncing: bool,
+    pub now_ms_val: i64,
+    toast: Option<Toast>,
+    pub list_state: ListState,
+    pub list_inner: Rect,
+    pub detail_content_area: Rect,
+    pub tab_rects: [(DetailTab, Rect); 3],
+    pub should_quit: bool,
+}
+
+impl AppState {
+    pub fn new(snapshot: HubSnapshot) -> Self {
+        let initial_key = snapshot.tasks.first().map(|t| t.key.clone());
+        Self {
+            snapshot,
+            query: String::new(),
+            search_focused: false,
+            filter_mode: FilterMode::All,
+            active_tab: DetailTab::Overview,
+            selected_key: initial_key,
+            selected_version_index: 0,
+            detail_scroll: 0,
+            detail_max_scroll: 0,
+            syncing: false,
+            now_ms_val: now_ms(),
+            toast: None,
+            list_state: ListState::default(),
+            list_inner: Rect::default(),
+            detail_content_area: Rect::default(),
+            tab_rects: [
+                (DetailTab::Overview, Rect::default()),
+                (DetailTab::Code, Rect::default()),
+                (DetailTab::Sessions, Rect::default()),
+            ],
+            should_quit: false,
+        }
+    }
+
+    pub fn show_toast(&mut self, message: impl Into<String>, is_error: bool) {
+        self.toast = Some(Toast {
+            message: message.into(),
+            is_error,
+            expires_at: Instant::now() + Duration::from_secs(3),
+        });
+    }
+
+    pub fn expire_toast(&mut self) {
+        if let Some(t) = &self.toast {
+            if Instant::now() >= t.expires_at {
+                self.toast = None;
+            }
+        }
+    }
+
+    pub fn filtered_tasks(&self) -> Vec<TaskRecord> {
+        let q = self.query.trim();
+        let base: Vec<&TaskRecord> = self
+            .snapshot
+            .tasks
+            .iter()
+            .filter(|t| self.filter_mode.matches(t))
+            .collect();
+
+        if q.is_empty() {
+            return base.into_iter().cloned().collect();
+        }
+
+        let mut scored: Vec<(&TaskRecord, i32)> = base
+            .into_iter()
+            .filter_map(|task| score_task(q, task).map(|s| (task, s)))
+            .collect();
+
+        scored.sort_by(|(a_task, a_score), (b_task, b_score)| {
+            b_score
+                .cmp(a_score)
+                .then_with(|| b_task.attention_priority.cmp(&a_task.attention_priority))
+                .then_with(|| b_task.updated_at_ms.cmp(&a_task.updated_at_ms))
+        });
+
+        scored.into_iter().map(|(t, _)| t.clone()).collect()
+    }
+
+    pub fn selected_task_in<'a>(&self, list: &'a [TaskRecord]) -> Option<(usize, &'a TaskRecord)> {
+        if list.is_empty() {
+            return None;
+        }
+        if let Some(key) = &self.selected_key {
+            if let Some((idx, t)) = list.iter().enumerate().find(|(_, t)| &t.key == key) {
+                return Some((idx, t));
+            }
+        }
+        Some((0, &list[0]))
+    }
+
+    pub fn select_task_at(&mut self, list: &[TaskRecord], idx: usize) {
+        if let Some(task) = list.get(idx) {
+            if self.selected_key.as_deref() != Some(task.key.as_str()) {
+                self.selected_key = Some(task.key.clone());
+                self.selected_version_index = 0;
+                self.detail_scroll = 0;
+            }
+        }
+    }
+
+    pub fn move_selection(&mut self, delta: isize) {
+        let list = self.filtered_tasks();
+        if list.is_empty() {
+            return;
+        }
+        let cur_idx = self
+            .selected_task_in(&list)
+            .map(|(i, _)| i)
+            .unwrap_or(0) as isize;
+        let max_idx = (list.len() - 1) as isize;
+        let next_idx = (cur_idx + delta).clamp(0, max_idx) as usize;
+        self.select_task_at(&list, next_idx);
+    }
+
+    pub fn set_tab(&mut self, tab: DetailTab) {
+        if self.active_tab != tab {
+            self.active_tab = tab;
+            self.detail_scroll = 0;
+        }
+    }
+
+    pub fn scroll_detail(&mut self, delta: i32) {
+        match delta.cmp(&0) {
+            Ordering::Greater => {
+                self.detail_scroll = self
+                    .detail_scroll
+                    .saturating_add(delta as u16)
+                    .min(self.detail_max_scroll);
+            }
+            Ordering::Less => {
+                self.detail_scroll = self.detail_scroll.saturating_sub((-delta) as u16);
+            }
+            Ordering::Equal => {}
+        }
+    }
+}
+
+pub fn render(frame: &mut Frame, state: &mut AppState) {
+    let area = frame.area();
+    frame.render_widget(Block::default().style(Style::default().bg(theme::BG)), area);
+
+    let show_search = state.search_focused || !state.query.is_empty();
+    let constraints = if show_search {
+        vec![
+            Constraint::Length(2),
+            Constraint::Length(2),
+            Constraint::Min(0),
+            Constraint::Length(2),
+        ]
+    } else {
+        vec![
+            Constraint::Length(2),
+            Constraint::Min(0),
+            Constraint::Length(2),
+        ]
+    };
+
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints(constraints)
+        .split(area);
+
+    let header_area = chunks[0];
+    let (search_area, main_area, footer_area) = if show_search {
+        (Some(chunks[1]), chunks[2], chunks[3])
+    } else {
+        (None, chunks[1], chunks[2])
+    };
+
+    render_header(frame, header_area, state);
+
+    if let Some(s_area) = search_area {
+        render_search_bar(frame, s_area, state);
+    }
+
+    let main_chunks = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Percentage(42),
+            Constraint::Length(1),
+            Constraint::Min(0),
+        ])
+        .split(main_area);
+
+    let tasks = state.filtered_tasks();
+    let selected = state.selected_task_in(&tasks).map(|(idx, t)| (idx, t.clone()));
+    let selected_idx = selected.as_ref().map(|(idx, _)| *idx);
+    let selected_task_ref = selected.as_ref().map(|(_, t)| t);
+
+    state.list_inner = render_task_list(
+        frame,
+        main_chunks[0],
+        &tasks,
+        selected_idx,
+        &mut state.list_state,
+    );
+
+    let detail_res = render_task_detail(
+        frame,
+        main_chunks[2],
+        selected_task_ref,
+        state.active_tab,
+        state.selected_version_index,
+        state.detail_scroll,
+        state.now_ms_val,
+    );
+    state.detail_content_area = detail_res.content_area;
+    state.tab_rects = detail_res.tab_rects;
+    state.detail_max_scroll = detail_res.max_scroll;
+    if state.detail_scroll > state.detail_max_scroll {
+        state.detail_scroll = state.detail_max_scroll;
+    }
+
+    render_footer(frame, footer_area, state);
+}
+
+fn render_header(frame: &mut Frame, area: Rect, state: &AppState) {
+    let block = Block::default()
+        .borders(Borders::BOTTOM)
+        .border_style(Style::default().fg(theme::BORDER))
+        .style(Style::default().bg(theme::HEADER_BG))
+        .padding(Padding::horizontal(1));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let all = &state.snapshot.tasks;
+    let total = all.len();
+    let unread = all
+        .iter()
+        .filter(|t| !t.unread_comments.is_empty() || t.status_changed)
+        .count();
+    let reviews = all.iter().filter(|t| t.has_pending_review).count();
+    let blocked = all
+        .iter()
+        .filter(|t| {
+            matches!(
+                t.highest_agent_state,
+                Some(AgentState::Blocked | AgentState::Error)
+            )
+        })
+        .count();
+
+    let mut left_spans = vec![
+        Span::styled(
+            "zbx-hub",
+            Style::default()
+                .fg(theme::ACCENT)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw("  "),
+        Span::styled(format!("{total} tasks"), Style::default().fg(theme::MUTED)),
+    ];
+    if unread > 0 {
+        left_spans.push(Span::raw("  "));
+        left_spans.push(Span::styled(
+            format!("{unread} unread"),
+            Style::default().fg(theme::YELLOW),
+        ));
+    }
+    if reviews > 0 {
+        left_spans.push(Span::raw("  "));
+        left_spans.push(Span::styled(
+            format!("{reviews} reviews"),
+            Style::default().fg(theme::ORANGE),
+        ));
+    }
+    if blocked > 0 {
+        left_spans.push(Span::raw("  "));
+        left_spans.push(Span::styled(
+            format!("{blocked} blocked"),
+            Style::default().fg(theme::RED),
+        ));
+    }
+    left_spans.push(Span::raw("  "));
+    left_spans.push(Span::styled(
+        format!("filter:{}", state.filter_mode.as_str()),
+        Style::default().fg(theme::PURPLE),
+    ));
+
+    let failed: Vec<&str> = state
+        .snapshot
+        .sync_statuses
+        .iter()
+        .filter(|s| !s.ok)
+        .map(|s| s.source.as_str())
+        .collect();
+
+    let mut right_spans = Vec::new();
+    if !failed.is_empty() {
+        right_spans.push(Span::styled(
+            format!("err:{}", failed.join(",")),
+            Style::default().fg(theme::RED),
+        ));
+        right_spans.push(Span::raw("  "));
+    }
+    let sync_text = if state.syncing {
+        "syncing…".to_string()
+    } else {
+        format!(
+            "synced {}",
+            format_relative_time(state.snapshot.last_sync_at, state.now_ms_val)
+        )
+    };
+    right_spans.push(Span::styled(
+        sync_text,
+        Style::default().fg(if state.syncing {
+            theme::YELLOW
+        } else {
+            theme::DIM
+        }),
+    ));
+
+    let left_w: usize = left_spans.iter().map(|s| s.content.width()).sum();
+    let right_w: usize = right_spans.iter().map(|s| s.content.width()).sum();
+    let inner_w = inner.width as usize;
+
+    let mut spans = left_spans;
+    if inner_w > left_w + right_w {
+        spans.push(Span::raw(" ".repeat(inner_w - left_w - right_w)));
+        spans.extend(right_spans);
+    } else if inner_w > left_w + 1 {
+        spans.push(Span::raw(" "));
+        spans.extend(right_spans);
+    }
+
+    frame.render_widget(Paragraph::new(Line::from(spans)), inner);
+}
+
+fn render_search_bar(frame: &mut Frame, area: Rect, state: &AppState) {
+    let border_color = if state.search_focused {
+        theme::FOCUS_BORDER
+    } else {
+        theme::BORDER
+    };
+    let block = Block::default()
+        .borders(Borders::BOTTOM)
+        .border_style(Style::default().fg(border_color))
+        .style(Style::default().bg(theme::PANEL_BG))
+        .padding(Padding::horizontal(1));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let mut spans = vec![
+        Span::styled(
+            "/",
+            Style::default()
+                .fg(theme::ACCENT)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(" "),
+    ];
+
+    if state.query.is_empty() {
+        spans.push(Span::styled(
+            "fuzzy search ticket, branch, PR, status, agent…",
+            Style::default().fg(theme::DIM),
+        ));
+    } else {
+        spans.push(Span::styled(
+            state.query.clone(),
+            Style::default().fg(theme::TEXT),
+        ));
+    }
+
+    frame.render_widget(Paragraph::new(Line::from(spans)), inner);
+
+    if state.search_focused && inner.width > 2 {
+        let cursor_x = inner
+            .x
+            .saturating_add(2)
+            .saturating_add(state.query.width() as u16)
+            .min(inner.x + inner.width - 1);
+        frame.set_cursor_position((cursor_x, inner.y));
+    }
+}
+
+fn render_footer(frame: &mut Frame, area: Rect, state: &AppState) {
+    let block = Block::default()
+        .borders(Borders::TOP)
+        .border_style(Style::default().fg(theme::BORDER))
+        .style(Style::default().bg(theme::HEADER_BG))
+        .padding(Padding::horizontal(1));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let hint = "j/k move · / search · f filter · 1-3 tabs · ⏎ open · v ver · l lazygit · o jira · p pr · m read · x close · r sync · q quit";
+    let inner_w = inner.width as usize;
+
+    let mut spans = Vec::new();
+    if let Some(toast) = &state.toast {
+        let toast_w = toast.message.width();
+        let avail_hint = inner_w.saturating_sub(toast_w + 2);
+        let hint_text = truncate_width(hint, avail_hint);
+        let hint_w = hint_text.width();
+        spans.push(Span::styled(hint_text, Style::default().fg(theme::DIM)));
+        let gap = inner_w.saturating_sub(hint_w + toast_w).max(2);
+        spans.push(Span::raw(" ".repeat(gap)));
+        spans.push(Span::styled(
+            toast.message.clone(),
+            Style::default()
+                .fg(if toast.is_error { theme::RED } else { theme::GREEN })
+                .add_modifier(Modifier::BOLD),
+        ));
+    } else {
+        spans.push(Span::styled(
+            truncate_width(hint, inner_w),
+            Style::default().fg(theme::DIM),
+        ));
+    }
+
+    frame.render_widget(Paragraph::new(Line::from(spans)), inner);
+}
+
+struct TerminalGuard {
+    terminal: ratatui::Terminal<ratatui::backend::CrosstermBackend<Stdout>>,
+}
+
+impl TerminalGuard {
+    fn init() -> io::Result<Self> {
+        let mut terminal = ratatui::init();
+        execute!(io::stdout(), EnableMouseCapture)?;
+        terminal.clear()?;
+        Ok(Self { terminal })
+    }
+}
+
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        let _ = execute!(io::stdout(), DisableMouseCapture);
+        ratatui::restore();
+    }
+}
+
+fn spawn_sync(config: &HubConfig, tx: &mpsc::Sender<AppEvent>, state: &mut AppState, manual: bool) {
+    if state.syncing {
+        return;
+    }
+    state.syncing = true;
+    let cfg = config.clone();
+    let tx_clone = tx.clone();
+    thread::spawn(move || {
+        let result = open_db(&cfg.db_path).and_then(|mut sync_db| sync_all(&mut sync_db, &cfg));
+        let _ = tx_clone.send(AppEvent::SyncDone { result, manual });
+    });
+}
+
+fn spawn_task_action<F>(tx: &mpsc::Sender<AppEvent>, trigger_sync: bool, f: F)
+where
+    F: FnOnce() -> Result<String, String> + Send + 'static,
+{
+    let tx_clone = tx.clone();
+    thread::spawn(move || {
+        let event = match f() {
+            Ok(message) => AppEvent::ActionDone {
+                message,
+                is_error: false,
+                trigger_sync,
+            },
+            Err(err) => AppEvent::ActionDone {
+                message: format!("Error: {err}"),
+                is_error: true,
+                trigger_sync: false,
+            },
+        };
+        let _ = tx_clone.send(event);
+    });
+}
+
+fn reload_from_db(db: &Connection, config: &HubConfig, state: &mut AppState) {
+    state.now_ms_val = now_ms();
+    if let Ok(next) = build_snapshot(db, config) {
+        state.snapshot = next;
+        if state.selected_key.is_none() {
+            state.selected_key = state.snapshot.tasks.first().map(|t| t.key.clone());
+        }
+    }
+}
+
+fn handle_key_event(
+    key: KeyEvent,
+    state: &mut AppState,
+    db: &Connection,
+    config: &HubConfig,
+    tx: &mpsc::Sender<AppEvent>,
+) {
+    if key.kind == KeyEventKind::Release {
+        return;
+    }
+
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+
+    if ctrl && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('C')) {
+        state.should_quit = true;
+        return;
+    }
+
+    if state.search_focused {
+        match key.code {
+            KeyCode::Esc | KeyCode::Enter => {
+                state.search_focused = false;
+            }
+            KeyCode::Char('u') if ctrl => {
+                state.query.clear();
+                state.detail_scroll = 0;
+            }
+            KeyCode::Backspace => {
+                state.query.pop();
+                state.detail_scroll = 0;
+            }
+            KeyCode::Char(c) if !ctrl && !key.modifiers.contains(KeyModifiers::ALT) => {
+                state.query.push(c);
+                state.detail_scroll = 0;
+            }
+            _ => {}
+        }
+        return;
+    }
+
+    match key.code {
+        KeyCode::Char('q') if !ctrl => {
+            state.should_quit = true;
+        }
+        KeyCode::Char('/') if !ctrl => {
+            state.search_focused = true;
+        }
+        KeyCode::Esc => {
+            if !state.query.is_empty() {
+                state.query.clear();
+                state.detail_scroll = 0;
+            }
+        }
+        KeyCode::Char('j') | KeyCode::Down if !ctrl => {
+            state.move_selection(1);
+        }
+        KeyCode::Char('k') | KeyCode::Up if !ctrl => {
+            state.move_selection(-1);
+        }
+        KeyCode::Char('g') if !ctrl => {
+            let list = state.filtered_tasks();
+            if !list.is_empty() {
+                state.select_task_at(&list, 0);
+            }
+        }
+        KeyCode::Char('G') if !ctrl => {
+            let list = state.filtered_tasks();
+            if !list.is_empty() {
+                state.select_task_at(&list, list.len() - 1);
+            }
+        }
+        KeyCode::Char('d') if ctrl => {
+            state.scroll_detail(8);
+        }
+        KeyCode::Char('u') if ctrl => {
+            state.scroll_detail(-8);
+        }
+        KeyCode::Char('f') if !ctrl => {
+            state.filter_mode = state.filter_mode.next();
+            state.detail_scroll = 0;
+        }
+        KeyCode::Char('1') if !ctrl => {
+            state.set_tab(DetailTab::Overview);
+        }
+        KeyCode::Char('2') if !ctrl => {
+            state.set_tab(DetailTab::Code);
+        }
+        KeyCode::Char('3') if !ctrl => {
+            state.set_tab(DetailTab::Sessions);
+        }
+        KeyCode::Tab => {
+            state.set_tab(state.active_tab.next());
+        }
+        KeyCode::BackTab => {
+            state.set_tab(state.active_tab.prev());
+        }
+        KeyCode::Char('v') if !ctrl => {
+            let list = state.filtered_tasks();
+            if let Some((_, task)) = state.selected_task_in(&list) {
+                if task.worktrees.len() > 1 {
+                    let next_idx = (state.selected_version_index + 1) % task.worktrees.len();
+                    let branch = task.worktrees[next_idx].branch.clone();
+                    state.selected_version_index = next_idx;
+                    state.show_toast(format!("Version: {branch}"), false);
+                }
+            }
+        }
+        KeyCode::Enter => {
+            let list = state.filtered_tasks();
+            if let Some((_, task)) = state.selected_task_in(&list) {
+                let task = task.clone();
+                let cfg = config.clone();
+                let ver_idx = state.selected_version_index;
+                spawn_task_action(tx, false, move || focus_task_workspace(&cfg, &task, ver_idx));
+            }
+        }
+        KeyCode::Char('l') if !ctrl => {
+            let list = state.filtered_tasks();
+            if let Some((_, task)) = state.selected_task_in(&list) {
+                let task = task.clone();
+                let cfg = config.clone();
+                let ver_idx = state.selected_version_index;
+                spawn_task_action(tx, false, move || open_lazygit_for_task(&cfg, &task, ver_idx));
+            }
+        }
+        KeyCode::Char('o') if !ctrl => {
+            let list = state.filtered_tasks();
+            if let Some((_, task)) = state.selected_task_in(&list) {
+                let url = task.jira_url.clone();
+                let key = task.key.clone();
+                spawn_task_action(tx, false, move || {
+                    open_external_url(&url)?;
+                    Ok(format!("Opened {key} in browser"))
+                });
+            }
+        }
+        KeyCode::Char('p') if !ctrl => {
+            let list = state.filtered_tasks();
+            if let Some((_, task)) = state.selected_task_in(&list) {
+                let task = task.clone();
+                spawn_task_action(tx, false, move || {
+                    let Some(pr) = task.pull_requests.first() else {
+                        return Err(format!("No open PR for {}", task.key));
+                    };
+                    open_external_url(&pr.url)?;
+                    Ok(format!("Opened PR #{}", pr.id))
+                });
+            }
+        }
+        KeyCode::Char('m') if !ctrl => {
+            let list = state.filtered_tasks();
+            if let Some((_, task)) = state.selected_task_in(&list) {
+                let key = task.key.clone();
+                if let Err(err) = mark_task_read(db, task, now_ms()) {
+                    state.show_toast(format!("Error: {err}"), true);
+                } else {
+                    reload_from_db(db, config, state);
+                    state.show_toast(format!("Marked {key} read"), false);
+                }
+            }
+        }
+        KeyCode::Char('x') if !ctrl => {
+            let list = state.filtered_tasks();
+            if let Some((_, task)) = state.selected_task_in(&list) {
+                let task = task.clone();
+                let cfg = config.clone();
+                spawn_task_action(tx, true, move || {
+                    let Some(session) = task.sessions.first() else {
+                        return Err(format!("No active session for {}", task.key));
+                    };
+                    close_task_session(&cfg, &session.id)
+                });
+            }
+        }
+        KeyCode::Char('r') if !ctrl => {
+            spawn_sync(config, tx, state, true);
+        }
+        _ => {}
+    }
+}
+
+fn rect_contains(rect: Rect, col: u16, row: u16) -> bool {
+    col >= rect.x
+        && col < rect.x.saturating_add(rect.width)
+        && row >= rect.y
+        && row < rect.y.saturating_add(rect.height)
+}
+
+fn handle_mouse_event(mouse: MouseEvent, state: &mut AppState) {
+    let col = mouse.column;
+    let row = mouse.row;
+
+    match mouse.kind {
+        MouseEventKind::Down(MouseButton::Left) => {
+            if rect_contains(state.list_inner, col, row) {
+                let rel_row = (row - state.list_inner.y) as usize;
+                let idx = state.list_state.offset() + rel_row / 2;
+                let list = state.filtered_tasks();
+                state.select_task_at(&list, idx);
+                return;
+            }
+            for (tab, rect) in state.tab_rects {
+                if rect_contains(rect, col, row) {
+                    state.set_tab(tab);
+                    return;
+                }
+            }
+        }
+        MouseEventKind::ScrollDown => {
+            if rect_contains(state.list_inner, col, row) {
+                state.move_selection(1);
+            } else if rect_contains(state.detail_content_area, col, row) {
+                state.scroll_detail(3);
+            }
+        }
+        MouseEventKind::ScrollUp => {
+            if rect_contains(state.list_inner, col, row) {
+                state.move_selection(-1);
+            } else if rect_contains(state.detail_content_area, col, row) {
+                state.scroll_detail(-3);
+            }
+        }
+        _ => {}
+    }
+}
+
+pub fn run_tui(db: &Connection, config: &HubConfig) -> Result<(), String> {
+    let initial = build_snapshot(db, config)?;
+    let mut state = AppState::new(initial);
+    let mut guard = TerminalGuard::init().map_err(|e| format!("Failed to init terminal: {e}"))?;
+
+    let (tx, rx) = mpsc::channel::<AppEvent>();
+
+    let needs_initial_sync = match state.snapshot.last_sync_at {
+        None => true,
+        Some(ts) => now_ms() - ts > config.sync_interval_ms as i64,
+    };
+    if needs_initial_sync {
+        spawn_sync(config, &tx, &mut state, false);
+    }
+
+    let mut last_db_refresh = Instant::now();
+    let mut last_sync_tick = Instant::now();
+    let sync_interval = Duration::from_millis(config.sync_interval_ms);
+
+    loop {
+        state.expire_toast();
+        guard
+            .terminal
+            .draw(|frame| render(frame, &mut state))
+            .map_err(|e| format!("Draw failed: {e}"))?;
+
+        while let Ok(ev) = rx.try_recv() {
+            match ev {
+                AppEvent::SyncDone { result, manual } => {
+                    state.syncing = false;
+                    state.now_ms_val = now_ms();
+                    match result {
+                        Ok(next) => {
+                            let count = next.tasks.len();
+                            state.snapshot = next;
+                            if state.selected_key.is_none() {
+                                state.selected_key =
+                                    state.snapshot.tasks.first().map(|t| t.key.clone());
+                            }
+                            if manual {
+                                state.show_toast(format!("Synced {count} tasks"), false);
+                            }
+                        }
+                        Err(err) => {
+                            state.show_toast(format!("Sync failed: {err}"), true);
+                        }
+                    }
+                }
+                AppEvent::ActionDone {
+                    message,
+                    is_error,
+                    trigger_sync,
+                } => {
+                    state.show_toast(message, is_error);
+                    if trigger_sync {
+                        spawn_sync(config, &tx, &mut state, false);
+                    }
+                }
+            }
+        }
+
+        if last_db_refresh.elapsed() >= Duration::from_secs(3) {
+            reload_from_db(db, config, &mut state);
+            last_db_refresh = Instant::now();
+        }
+
+        if last_sync_tick.elapsed() >= sync_interval {
+            spawn_sync(config, &tx, &mut state, false);
+            last_sync_tick = Instant::now();
+        }
+
+        if event::poll(Duration::from_millis(100)).map_err(|e| format!("Event poll failed: {e}"))? {
+            match event::read().map_err(|e| format!("Event read failed: {e}"))? {
+                Event::Key(key) => handle_key_event(key, &mut state, db, config, &tx),
+                Event::Mouse(mouse) => handle_mouse_event(mouse, &mut state),
+                Event::Resize(_, _) => {}
+                _ => {}
+            }
+        }
+
+        if state.should_quit {
+            break;
+        }
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    use crate::types::{
+        AgentSource, AgentState, AgentStatus, BuildResult, HubSnapshot, JenkinsBuildInfo,
+        JenkinsJobName, PullRequestInfo, SourceSyncStatus, StatusChange, TaskRecord,
+        Ticket, TicketComment, TicketRelation, WorkspaceSession, WorktreeInfo,
+    };
+    use crate::types::DataSource;
+
+    use super::{render, AppState, DetailTab};
+
+    fn sample_snapshot() -> HubSnapshot {
+        let ticket = Ticket {
+            key: "ZBX-28001".to_string(),
+            summary: "Fix graph legend overlap in dashboard widget".to_string(),
+            status: "In Progress".to_string(),
+            issue_type: "Problem report".to_string(),
+            priority: "Major".to_string(),
+            assignee: "ggrigorjevs".to_string(),
+            fix_versions: vec!["7.0".to_string(), "8.0".to_string()],
+            is_assigned: true,
+            is_watched: false,
+            updated_at: "2026-12-18T10:00:00.000+0200".to_string(),
+            details_updated_at: Some("2026-12-18T10:00:00.000+0200".to_string()),
+            description: "Detailed description of the problem.".to_string(),
+            comments: vec![TicketComment {
+                id: "102".to_string(),
+                author: "reviewer".to_string(),
+                author_display_name: "Reviewer".to_string(),
+                created: "2026-12-18T11:00:00.000+0200".to_string(),
+                created_ms: 1_700_000_000_000,
+                body: "Please check edge case\nSecond line".to_string(),
+            }],
+            changelog: vec![StatusChange {
+                id: "1:0".to_string(),
+                author: "ggrigorjevs".to_string(),
+                created: "2026-12-18T09:00:00.000+0200".to_string(),
+                created_ms: 1_699_990_000_000,
+                from_status: "Open".to_string(),
+                to_status: "In Progress".to_string(),
+            }],
+            synced_at: 1_700_000_000_000,
+        };
+
+        let task = TaskRecord {
+            key: "ZBX-28001".to_string(),
+            summary: ticket.summary.clone(),
+            status: ticket.status.clone(),
+            issue_type: ticket.issue_type.clone(),
+            priority: ticket.priority.clone(),
+            assignee: ticket.assignee.clone(),
+            fix_versions: ticket.fix_versions.clone(),
+            relations: vec![TicketRelation::Assigned, TicketRelation::Local],
+            jira_url: "https://support.zabbix.com/browse/ZBX-28001".to_string(),
+            unread_comments: ticket.comments.clone(),
+            ticket: Some(ticket),
+            worktrees: vec![WorktreeInfo {
+                path: "/work/zbx/branches/ZBX-28001-7.0".to_string(),
+                branch: "ZBX-28001-7.0".to_string(),
+                ticket_key: "ZBX-28001".to_string(),
+                version: Some("7.0".to_string()),
+                dirty_files: 2,
+                untracked_files: 1,
+                ahead: 1,
+                behind: 0,
+                diff_stat: "2 files changed, 15 insertions(+)".to_string(),
+                head_sha: "abc12345".to_string(),
+            }],
+            pull_requests: vec![PullRequestInfo {
+                id: 777,
+                title: "ZBX-28001 Fix graph legend".to_string(),
+                url: "https://git.zabbix.com/projects/ZBX/repos/zabbix/pull-requests/777".to_string(),
+                ticket_key: Some("ZBX-28001".to_string()),
+                from_branch: "feature/ZBX-28001-7.0".to_string(),
+                to_branch: "release/7.0".to_string(),
+                author: "ggrigorjevs".to_string(),
+                is_author: true,
+                is_reviewer: false,
+                my_review_status: None,
+                approvals: 1,
+                needs_work: 0,
+                comment_count: 2,
+                open_task_count: 0,
+                updated_date: 1_700_000_000_000,
+            }],
+            jenkins_builds: vec![JenkinsBuildInfo {
+                branch: "ZBX-28001-7.0".to_string(),
+                ticket_key: Some("ZBX-28001".to_string()),
+                job: JenkinsJobName::Frontend,
+                build_number: 42,
+                building: false,
+                result: BuildResult::Success,
+                timestamp: 1_700_000_000_000,
+                url: "https://ci.zabbix.lan/job/zabbix-dev/job/frontend/42/".to_string(),
+            }],
+            sessions: vec![WorkspaceSession {
+                id: "sess-1".to_string(),
+                name: "ZBX-28001-7_0".to_string(),
+                cwd: "/work/zbx/branches/ZBX-28001-7.0".to_string(),
+                status: Some(AgentState::Working),
+                tabs: 2,
+                panes: 3,
+                ticket_key: Some("ZBX-28001".to_string()),
+            }],
+            agents: vec![AgentStatus {
+                agent: "opencode".to_string(),
+                cwd: "/work/zbx/branches/ZBX-28001-7.0".to_string(),
+                ticket_key: Some("ZBX-28001".to_string()),
+                state: AgentState::Working,
+                summary: "Implementing fix".to_string(),
+                source: AgentSource::File,
+                updated_at: 1_700_000_000_000,
+                pid: None,
+            }],
+            status_changed: true,
+            previous_seen_status: Some("Open".to_string()),
+            pr_updated: false,
+            has_pending_review: false,
+            has_needs_work: false,
+            has_failed_build: false,
+            highest_agent_state: Some(AgentState::Working),
+            needs_attention: true,
+            attention_priority: 85,
+            updated_at_ms: 1_700_000_000_000,
+        };
+
+        HubSnapshot {
+            generated_at: 1_700_000_010_000,
+            last_sync_at: Some(1_700_000_005_000),
+            sync_statuses: vec![SourceSyncStatus {
+                source: DataSource::Jira,
+                ok: true,
+                error: None,
+                updated_at: 1_700_000_005_000,
+            }],
+            tasks: vec![task],
+        }
+    }
+
+    #[test]
+    fn renders_all_tabs_and_search_bar_without_panic() {
+        for (w, h) in [(120, 40), (80, 24)] {
+            let mut state = AppState::new(sample_snapshot());
+            state.search_focused = true;
+            state.query = "28001".to_string();
+
+            let backend = TestBackend::new(w, h);
+            let mut terminal = Terminal::new(backend).expect("test terminal");
+
+            for tab in [DetailTab::Overview, DetailTab::Code, DetailTab::Sessions] {
+                state.set_tab(tab);
+                terminal
+                    .draw(|f| render(f, &mut state))
+                    .expect("render should succeed");
+            }
+        }
+    }
+}
