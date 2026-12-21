@@ -211,6 +211,15 @@ impl AppState {
         }
     }
 
+    pub fn select_first_filtered(&mut self) {
+        let list = self.filtered_tasks();
+        if !list.is_empty() {
+            self.select_task_at(&list, 0);
+        }
+        self.detail_scroll = 0;
+        *self.list_state.offset_mut() = 0;
+    }
+
     pub fn move_selection(&mut self, delta: isize) {
         let list = self.filtered_tasks();
         if list.is_empty() {
@@ -618,18 +627,23 @@ fn handle_key_event(
                 return;
             }
             KeyCode::Char('u') if ctrl => {
-                state.query.clear();
-                state.detail_scroll = 0;
+                if !state.query.is_empty() {
+                    state.query.clear();
+                    state.select_first_filtered();
+                } else {
+                    state.detail_scroll = 0;
+                }
                 return;
             }
             KeyCode::Backspace => {
-                state.query.pop();
-                state.detail_scroll = 0;
+                if state.query.pop().is_some() {
+                    state.select_first_filtered();
+                }
                 return;
             }
             KeyCode::Char(c) if !ctrl && !key.modifiers.contains(KeyModifiers::ALT) => {
                 state.query.push(c);
-                state.detail_scroll = 0;
+                state.select_first_filtered();
                 return;
             }
             KeyCode::Down
@@ -1197,6 +1211,77 @@ mod tests {
 
         send(KeyCode::Esc, KeyModifiers::NONE, &mut state);
         assert!(state.query.is_empty());
+    }
+
+    #[test]
+    fn fuzzy_search_jumps_selection_to_first_result() {
+        let mut snapshot = sample_snapshot();
+        let mut second = snapshot.tasks[0].clone();
+        second.key = "ZBX-28002".to_string();
+        second.summary = "Unique second summary".to_string();
+        second.worktrees = vec![];
+        second.sessions = vec![];
+        second.attention_priority = 80;
+        snapshot.tasks.push(second);
+
+        let mut state = AppState::new(snapshot);
+        state.selected_key = Some("ZBX-28002".to_string());
+        state.selected_version_index = 2;
+        state.detail_scroll = 5;
+        *state.list_state.offset_mut() = 3;
+        state.search_focused = true;
+
+        let db = Connection::open_in_memory().expect("in-memory db");
+        let cfg = sample_config();
+        let (tx, _rx) = mpsc::channel::<AppEvent>();
+
+        let send = |code: KeyCode, modifiers: KeyModifiers, state: &mut AppState| {
+            handle_key_event(KeyEvent::new(code, modifiers), state, &db, &cfg, &tx);
+        };
+
+        for ch in ['2', '8', '0', '0'] {
+            send(KeyCode::Char(ch), KeyModifiers::NONE, &mut state);
+        }
+        assert_eq!(state.query, "2800");
+        assert_eq!(state.selected_key.as_deref(), Some("ZBX-28001"));
+        assert_eq!(state.selected_version_index, 0);
+        assert_eq!(state.detail_scroll, 0);
+        assert_eq!(state.list_state.offset(), 0);
+
+        send(KeyCode::Char('2'), KeyModifiers::NONE, &mut state);
+        assert_eq!(state.query, "28002");
+        assert_eq!(state.selected_key.as_deref(), Some("ZBX-28002"));
+
+        send(KeyCode::Backspace, KeyModifiers::NONE, &mut state);
+        assert_eq!(state.query, "2800");
+        assert_eq!(state.selected_key.as_deref(), Some("ZBX-28001"));
+
+        send(KeyCode::Down, KeyModifiers::NONE, &mut state);
+        assert_eq!(state.selected_key.as_deref(), Some("ZBX-28002"));
+
+        send(KeyCode::Backspace, KeyModifiers::NONE, &mut state);
+        assert_eq!(state.query, "280");
+        assert_eq!(state.selected_key.as_deref(), Some("ZBX-28001"));
+
+        send(KeyCode::Down, KeyModifiers::NONE, &mut state);
+        assert_eq!(state.selected_key.as_deref(), Some("ZBX-28002"));
+
+        send(KeyCode::Char('u'), KeyModifiers::CONTROL, &mut state);
+        assert!(state.query.is_empty());
+        assert_eq!(state.selected_key.as_deref(), Some("ZBX-28001"));
+
+        for ch in ['2', '8', '0', '0', '2'] {
+            send(KeyCode::Char(ch), KeyModifiers::NONE, &mut state);
+        }
+        assert_eq!(state.selected_key.as_deref(), Some("ZBX-28002"));
+
+        send(KeyCode::Esc, KeyModifiers::NONE, &mut state);
+        assert!(!state.search_focused);
+        assert_eq!(state.selected_key.as_deref(), Some("ZBX-28002"));
+
+        send(KeyCode::Esc, KeyModifiers::NONE, &mut state);
+        assert!(state.query.is_empty());
+        assert_eq!(state.selected_key.as_deref(), Some("ZBX-28002"));
     }
 
     #[test]
