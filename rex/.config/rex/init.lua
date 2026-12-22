@@ -276,6 +276,7 @@ rex.bind("cmd+right", "pane.send_key", { key = "end" })
 -- =============================================================================
 local VIM_NAMES = { nvim = true, vim = true, view = true, nvimdiff = true, vimdiff = true }
 local STATUS_PRIORITY = { blocked = 5, error = 4, working = 3, done = 2, idle = 1 }
+local session_mru = require("session_mru")
 
 local function basename(p)
   if type(p) ~= "string" or p == "" then return nil end
@@ -516,6 +517,10 @@ rex.action{
   run   = function(ctx, args)
     local res = rex.call("focus_history.reverse", { not_session_id = ctx.session_id })
     if res and res.reversed and res.session_id then
+      if ctx.session_id then
+        session_mru.touch(ctx.session_id)
+      end
+      session_mru.touch(res.session_id)
       rex.client.queue("session.select", {
         session_id = res.session_id,
         window_id = res.window_id,
@@ -617,6 +622,10 @@ rex.action{
       },
     })
     if cerr ~= nil then error(cerr, 0) end
+    if ctx.session_id then
+      session_mru.touch(ctx.session_id)
+    end
+    session_mru.touch(created.session_id)
     rex.client.queue("session.select", { session_id = created.session_id })
   end,
 }
@@ -629,6 +638,18 @@ rex.action{
   run   = function(ctx, args)
     local listed = rex.call("session.list")
     if not listed or not listed.sessions then return end
+
+    local alive = {}
+    for _, s in ipairs(listed.sessions) do
+      alive[s.session_id] = true
+    end
+    local order
+    if ctx.session_id and alive[ctx.session_id] then
+      order = session_mru.touch(ctx.session_id, alive)
+    else
+      order = session_mru.read()
+    end
+    listed.sessions = session_mru.sort_sessions(listed.sessions, order)
 
     local items = {}
     for _, s in ipairs(listed.sessions) do
@@ -687,6 +708,7 @@ rex.action{
       items = items,
     }
     if chosen ~= nil then
+      session_mru.touch(chosen, alive)
       rex.client.queue("session.select", { session_id = chosen })
     end
   end,
