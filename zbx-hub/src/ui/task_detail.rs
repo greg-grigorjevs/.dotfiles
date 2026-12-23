@@ -74,20 +74,16 @@ fn push_comment_card(
     let w = content_width as usize;
     let border_style = Style::default().fg(border_color);
 
-    let prefix = "╭─ ";
     let suffix_lead = " ";
-    let used = prefix.width() + header_text.width() + suffix_lead.width();
+    let used = header_text.width() + suffix_lead.width();
     let top_dashes = if w > used { "─".repeat(w - used) } else { String::new() };
-    let mut top_spans = vec![
-        Span::styled(prefix, border_style),
-        Span::styled(header_text, header_style),
-    ];
+    let mut top_spans = vec![Span::styled(header_text, header_style)];
     if !top_dashes.is_empty() {
         top_spans.push(Span::styled(format!("{suffix_lead}{top_dashes}"), border_style));
     }
     lines.push(Line::from(top_spans));
 
-    push_bordered_block(lines, border_color, body_lines);
+    lines.extend(body_lines);
 }
 
 fn count_wrapped_lines(lines: &[Line<'_>], width: u16) -> u16 {
