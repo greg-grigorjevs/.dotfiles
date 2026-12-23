@@ -63,6 +63,33 @@ fn push_bordered_block(lines: &mut Vec<Line<'static>>, bar_color: Color, body_li
     }
 }
 
+fn push_comment_card(
+    lines: &mut Vec<Line<'static>>,
+    border_color: Color,
+    header_text: String,
+    header_style: Style,
+    body_lines: Vec<Line<'static>>,
+    content_width: u16,
+) {
+    let w = content_width as usize;
+    let border_style = Style::default().fg(border_color);
+
+    let prefix = "╭─ ";
+    let suffix_lead = " ";
+    let used = prefix.width() + header_text.width() + suffix_lead.width();
+    let top_dashes = if w > used { "─".repeat(w - used) } else { String::new() };
+    let mut top_spans = vec![
+        Span::styled(prefix, border_style),
+        Span::styled(header_text, header_style),
+    ];
+    if !top_dashes.is_empty() {
+        top_spans.push(Span::styled(format!("{suffix_lead}{top_dashes}"), border_style));
+    }
+    lines.push(Line::from(top_spans));
+
+    push_bordered_block(lines, border_color, body_lines);
+}
+
 fn count_wrapped_lines(lines: &[Line<'_>], width: u16) -> u16 {
     let w = width.max(1) as usize;
     let mut total: u16 = 0;
@@ -447,32 +474,39 @@ pub fn render_task_detail(
                     Style::default().fg(theme::DIM),
                 ));
             } else {
-                for comment in ordered {
+                let content_width = chunks[1].width.saturating_sub(2).max(1);
+                for (idx, comment) in ordered.iter().enumerate() {
                     let is_unread = unread_ids.contains(comment.id.as_str());
-                    let mut block_lines = Vec::new();
-                    block_lines.push(Line::styled(
-                        format!(
-                            "{}{} · {}",
-                            if is_unread { "● NEW · " } else { "" },
-                            comment.author_display_name,
-                            format_relative_time(Some(comment.created_ms), now_ms_val)
-                        ),
-                        Style::default()
-                            .fg(if is_unread { theme::YELLOW } else { theme::CYAN })
-                            .add_modifier(Modifier::BOLD),
-                    ));
+                    let header_text = format!(
+                        "{}{} · {}",
+                        if is_unread { "● NEW · " } else { "" },
+                        comment.author_display_name,
+                        format_relative_time(Some(comment.created_ms), now_ms_val)
+                    );
+                    let header_style = Style::default()
+                        .fg(if is_unread { theme::YELLOW } else { theme::CYAN })
+                        .add_modifier(Modifier::BOLD);
+                    let border_color = if is_unread {
+                        theme::YELLOW
+                    } else {
+                        theme::DIM
+                    };
                     let md_lines = render_markdown(
                         &comment.body,
                         Style::default().fg(theme::TEXT),
                         attachments,
                     );
-                    block_lines.extend(md_lines);
-                    push_bordered_block(
+                    push_comment_card(
                         &mut content_lines,
-                        if is_unread { theme::YELLOW } else { theme::BORDER },
-                        block_lines,
+                        border_color,
+                        header_text,
+                        header_style,
+                        md_lines,
+                        content_width,
                     );
-                    content_lines.push(Line::raw(""));
+                    if idx + 1 < ordered.len() {
+                        content_lines.push(Line::raw(""));
+                    }
                 }
             }
 
