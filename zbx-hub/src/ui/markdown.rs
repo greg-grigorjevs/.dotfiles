@@ -11,11 +11,25 @@ const CODE_BG: Color = Color::Rgb(0x1b, 0x20, 0x2c);
 
 /// Render Markdown (and common Jira wiki markup) into styled Ratatui lines
 /// with no length limit and inline attachment badge resolution.
+#[cfg(test)]
 pub fn render_markdown(
     text: &str,
     base_style: Style,
     attachments: &[TicketAttachment],
 ) -> Vec<Line<'static>> {
+    render_markdown_with_media(text, base_style, attachments)
+        .into_iter()
+        .map(|(line, _)| line)
+        .collect()
+}
+
+/// Like [`render_markdown`], but also returns the indices of any resolved
+/// attachments referenced on each line (for inline media rendering).
+pub fn render_markdown_with_media(
+    text: &str,
+    base_style: Style,
+    attachments: &[TicketAttachment],
+) -> Vec<(Line<'static>, Vec<usize>)> {
     if text.is_empty() {
         return Vec::new();
     }
@@ -48,7 +62,7 @@ pub fn render_markdown(
     let color_tag_re = COLOR_TAG_RE
         .get_or_init(|| Regex::new(r"\{color(?::[^}]*)?\}").expect("color tag regex"));
 
-    let mut out: Vec<Line<'static>> = Vec::new();
+    let mut out: Vec<(Line<'static>, Vec<usize>)> = Vec::new();
     let mut in_code_block = false;
     let mut in_quote_block = false;
 
@@ -66,28 +80,31 @@ pub fn render_markdown(
                 } else {
                     format!("┌─ {lang}")
                 };
-                out.push(Line::styled(
-                    header,
-                    Style::default().fg(theme::DIM).bg(CODE_BG),
+                out.push((
+                    Line::styled(header, Style::default().fg(theme::DIM).bg(CODE_BG)),
+                    Vec::new(),
                 ));
             } else {
                 in_code_block = false;
-                out.push(Line::styled(
-                    "└─".to_string(),
-                    Style::default().fg(theme::DIM).bg(CODE_BG),
+                out.push((
+                    Line::styled("└─".to_string(), Style::default().fg(theme::DIM).bg(CODE_BG)),
+                    Vec::new(),
                 ));
             }
             continue;
         }
 
         if in_code_block {
-            out.push(Line::from(vec![
-                Span::styled("│ ", Style::default().fg(theme::DIM).bg(CODE_BG)),
-                Span::styled(
-                    raw_line.to_string(),
-                    Style::default().fg(theme::GREEN).bg(CODE_BG),
-                ),
-            ]));
+            out.push((
+                Line::from(vec![
+                    Span::styled("│ ", Style::default().fg(theme::DIM).bg(CODE_BG)),
+                    Span::styled(
+                        raw_line.to_string(),
+                        Style::default().fg(theme::GREEN).bg(CODE_BG),
+                    ),
+                ]),
+                Vec::new(),
+            ));
             continue;
         }
 
@@ -102,16 +119,18 @@ pub fn render_markdown(
         let line_trimmed = line.trim();
 
         if line_trimmed.is_empty() {
-            out.push(Line::raw(""));
+            out.push((Line::raw(""), Vec::new()));
             continue;
         }
+
+        let mut media_refs = Vec::new();
 
         // Blockquotes: > quote or bq. quote or inside {quote}
         if in_quote_block {
             let quote_style = base_style.fg(theme::MUTED).add_modifier(Modifier::ITALIC);
             let mut spans = vec![Span::styled("▍ ", Style::default().fg(theme::PURPLE))];
-            spans.extend(parse_inline(line, quote_style, attachments));
-            out.push(Line::from(spans));
+            spans.extend(parse_inline(line, quote_style, attachments, &mut media_refs));
+            out.push((Line::from(spans), media_refs));
             continue;
         }
         if let Some(rest) = line_trimmed
@@ -121,16 +140,19 @@ pub fn render_markdown(
         {
             let quote_style = base_style.fg(theme::MUTED).add_modifier(Modifier::ITALIC);
             let mut spans = vec![Span::styled("▍ ", Style::default().fg(theme::PURPLE))];
-            spans.extend(parse_inline(rest, quote_style, attachments));
-            out.push(Line::from(spans));
+            spans.extend(parse_inline(rest, quote_style, attachments, &mut media_refs));
+            out.push((Line::from(spans), media_refs));
             continue;
         }
 
         // Horizontal rule
         if matches!(line_trimmed, "---" | "***" | "___" | "----") {
-            out.push(Line::styled(
-                "────────────────────────────".to_string(),
-                Style::default().fg(theme::BORDER),
+            out.push((
+                Line::styled(
+                    "────────────────────────────".to_string(),
+                    Style::default().fg(theme::BORDER),
+                ),
+                Vec::new(),
             ));
             continue;
         }
@@ -161,16 +183,19 @@ pub fn render_markdown(
                 if idx > 0 {
                     spans.push(Span::styled(" │ ", Style::default().fg(theme::BORDER)));
                 }
-                spans.extend(parse_inline(cell, header_style, attachments));
+                spans.extend(parse_inline(cell, header_style, attachments, &mut media_refs));
             }
-            out.push(Line::from(spans));
+            out.push((Line::from(spans), media_refs));
             continue;
         }
         if line_trimmed.starts_with('|') && line_trimmed.ends_with('|') && line_trimmed.len() >= 2 {
             if table_sep_re.is_match(line_trimmed) {
-                out.push(Line::styled(
-                    "────────────────────────────".to_string(),
-                    Style::default().fg(theme::BORDER),
+                out.push((
+                    Line::styled(
+                        "────────────────────────────".to_string(),
+                        Style::default().fg(theme::BORDER),
+                    ),
+                    Vec::new(),
                 ));
                 continue;
             }
@@ -181,9 +206,9 @@ pub fn render_markdown(
                 if idx > 0 {
                     spans.push(Span::styled(" │ ", Style::default().fg(theme::BORDER)));
                 }
-                spans.extend(parse_inline(cell, base_style, attachments));
+                spans.extend(parse_inline(cell, base_style, attachments, &mut media_refs));
             }
-            out.push(Line::from(spans));
+            out.push((Line::from(spans), media_refs));
             continue;
         }
 
@@ -197,8 +222,8 @@ pub fn render_markdown(
                 format!("{indent}{glyph}"),
                 Style::default().fg(theme::ACCENT),
             )];
-            spans.extend(parse_inline(&caps[2], base_style, attachments));
-            out.push(Line::from(spans));
+            spans.extend(parse_inline(&caps[2], base_style, attachments, &mut media_refs));
+            out.push((Line::from(spans), media_refs));
             continue;
         }
 
@@ -212,8 +237,8 @@ pub fn render_markdown(
                     .fg(theme::ACCENT)
                     .add_modifier(Modifier::BOLD),
             )];
-            spans.extend(parse_inline(&caps[3], base_style, attachments));
-            out.push(Line::from(spans));
+            spans.extend(parse_inline(&caps[3], base_style, attachments, &mut media_refs));
+            out.push((Line::from(spans), media_refs));
             continue;
         }
 
@@ -226,26 +251,31 @@ pub fn render_markdown(
                 format!("{indent}{glyph}"),
                 Style::default().fg(theme::ACCENT),
             )];
-            spans.extend(parse_inline(&caps[3], base_style, attachments));
-            out.push(Line::from(spans));
+            spans.extend(parse_inline(&caps[3], base_style, attachments, &mut media_refs));
+            out.push((Line::from(spans), media_refs));
             continue;
         }
 
         // Plain paragraph line
-        out.push(Line::from(parse_inline(line, base_style, attachments)));
+        let spans = parse_inline(line, base_style, attachments, &mut media_refs);
+        out.push((Line::from(spans), media_refs));
     }
 
     if in_code_block {
-        out.push(Line::styled(
-            "└─".to_string(),
-            Style::default().fg(theme::DIM).bg(CODE_BG),
+        out.push((
+            Line::styled("└─".to_string(), Style::default().fg(theme::DIM).bg(CODE_BG)),
+            Vec::new(),
         ));
     }
 
     out
 }
 
-fn render_heading(level: usize, text: &str, attachments: &[TicketAttachment]) -> Line<'static> {
+fn render_heading(
+    level: usize,
+    text: &str,
+    attachments: &[TicketAttachment],
+) -> (Line<'static>, Vec<usize>) {
     let color = match level {
         1 => theme::ACCENT,
         2 => theme::CYAN,
@@ -253,14 +283,16 @@ fn render_heading(level: usize, text: &str, attachments: &[TicketAttachment]) ->
         _ => theme::TEXT,
     };
     let style = Style::default().fg(color).add_modifier(Modifier::BOLD);
-    Line::from(parse_inline(text, style, attachments))
+    let mut media_refs = Vec::new();
+    let spans = parse_inline(text, style, attachments, &mut media_refs);
+    (Line::from(spans), media_refs)
 }
 
 fn find_attachment_badge(
     reference: &str,
     attachments: &[TicketAttachment],
     default_kind: &str,
-) -> Span<'static> {
+) -> (Span<'static>, Option<usize>) {
     let base_name = reference
         .split('|')
         .next()
@@ -282,12 +314,15 @@ fn find_attachment_badge(
                 "PDF" => theme::RED,
                 _ => theme::CYAN,
             };
-            Span::styled(
-                format!("[{kind} {} #{}]", att.filename, idx + 1),
-                Style::default()
-                    .fg(color)
-                    .bg(CODE_BG)
-                    .add_modifier(Modifier::BOLD),
+            (
+                Span::styled(
+                    format!("[{kind} {} #{}]", att.filename, idx + 1),
+                    Style::default()
+                        .fg(color)
+                        .bg(CODE_BG)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Some(idx),
             )
         }
         None => {
@@ -296,9 +331,12 @@ fn find_attachment_badge(
             } else {
                 base_name.to_string()
             };
-            Span::styled(
-                format!("[{default_kind} {label}]"),
-                Style::default().fg(theme::CYAN).bg(CODE_BG),
+            (
+                Span::styled(
+                    format!("[{default_kind} {label}]"),
+                    Style::default().fg(theme::CYAN).bg(CODE_BG),
+                ),
+                None,
             )
         }
     }
@@ -322,6 +360,7 @@ fn parse_inline(
     input: &str,
     base_style: Style,
     attachments: &[TicketAttachment],
+    media_refs: &mut Vec<usize>,
 ) -> Vec<Span<'static>> {
     let mut spans: Vec<Span<'static>> = Vec::new();
     let mut buf = String::new();
@@ -369,12 +408,16 @@ fn parse_inline(
                     let url = &input[alt_end + 2..url_end];
                     push_plain(&mut spans, &mut buf, base_style);
                     let display = if !alt.is_empty() { alt } else { url };
-                    let badge = find_attachment_badge(url, attachments, "IMG");
-                    let badge_text = badge.content.as_ref();
-                    if badge_text.contains('#') {
+                    let (badge, found_idx) = find_attachment_badge(url, attachments, "IMG");
+                    if let Some(idx) = found_idx {
+                        media_refs.push(idx);
                         spans.push(badge);
                     } else {
-                        spans.push(find_attachment_badge(display, attachments, "IMG"));
+                        let (alt_badge, alt_idx) = find_attachment_badge(display, attachments, "IMG");
+                        if let Some(idx) = alt_idx {
+                            media_refs.push(idx);
+                        }
+                        spans.push(alt_badge);
                     }
                     i = url_end + 1;
                     continue;
@@ -394,7 +437,11 @@ fn parse_inline(
                     && (inner.contains('.') || inner.contains('|'))
                 {
                     push_plain(&mut spans, &mut buf, base_style);
-                    spans.push(find_attachment_badge(inner, attachments, "IMG"));
+                    let (badge, found_idx) = find_attachment_badge(inner, attachments, "IMG");
+                    if let Some(idx) = found_idx {
+                        media_refs.push(idx);
+                    }
+                    spans.push(badge);
                     i = end + 1;
                     continue;
                 }
@@ -423,7 +470,11 @@ fn parse_inline(
                 let fname = &input[i + 2..end];
                 if !fname.is_empty() && !fname.contains('\n') {
                     push_plain(&mut spans, &mut buf, base_style);
-                    spans.push(find_attachment_badge(fname, attachments, "FILE"));
+                    let (badge, found_idx) = find_attachment_badge(fname, attachments, "FILE");
+                    if let Some(idx) = found_idx {
+                        media_refs.push(idx);
+                    }
+                    spans.push(badge);
                     i = end + 1;
                     continue;
                 }
@@ -480,6 +531,7 @@ fn parse_inline(
                         &input[i + 2..end],
                         base_style.add_modifier(Modifier::BOLD),
                         attachments,
+                        media_refs,
                     ));
                     i = end + 2;
                     continue;
@@ -496,6 +548,7 @@ fn parse_inline(
                         &input[i + 2..end],
                         base_style.add_modifier(Modifier::BOLD),
                         attachments,
+                        media_refs,
                     ));
                     i = end + 2;
                     continue;
@@ -512,6 +565,7 @@ fn parse_inline(
                         &input[i + 2..end],
                         base_style.add_modifier(Modifier::CROSSED_OUT),
                         attachments,
+                        media_refs,
                     ));
                     i = end + 2;
                     continue;
@@ -537,6 +591,7 @@ fn parse_inline(
                             inner,
                             base_style.add_modifier(Modifier::ITALIC),
                             attachments,
+                            media_refs,
                         ));
                         i = end + 1;
                         continue;
@@ -563,6 +618,7 @@ fn parse_inline(
                             inner,
                             base_style.add_modifier(Modifier::ITALIC),
                             attachments,
+                            media_refs,
                         ));
                         i = end + 1;
                         continue;

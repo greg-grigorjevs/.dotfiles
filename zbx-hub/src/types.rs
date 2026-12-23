@@ -259,6 +259,10 @@ impl TicketAttachment {
             || self.filename.to_lowercase().ends_with(".pdf")
     }
 
+    pub fn is_media(&self) -> bool {
+        self.is_image() || self.is_video() || self.is_pdf()
+    }
+
     pub fn kind_label(&self) -> &'static str {
         if self.is_image() {
             "IMG"

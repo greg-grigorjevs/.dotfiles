@@ -24,6 +24,7 @@ use ratatui::Frame;
 use ratatui_image::picker::{Picker, ProtocolType};
 use ratatui_image::protocol::StatefulProtocol;
 use ratatui_image::StatefulImage;
+use image::imageops::FilterType;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use unicode_width::UnicodeWidthStr;
@@ -38,7 +39,7 @@ use crate::fuzzy::score_task;
 use crate::sync::{build_snapshot, sync_all};
 use crate::types::{now_ms, AgentState, HubSnapshot, TaskRecord, TicketAttachment, TicketRelation};
 use crate::ui::format::{format_relative_time, truncate_width};
-use crate::ui::task_detail::{render_task_detail, DetailTab};
+use crate::ui::task_detail::{render_task_detail, DetailTab, InlineMediaCtx};
 use crate::ui::task_list::render_task_list;
 
 const UI_STATE_KV_KEY: &str = "ui_state";
@@ -124,6 +125,73 @@ struct Toast {
     expires_at: Instant,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CroppedPreviewKey {
+    avail_w: u16,
+    full_h: u16,
+    clip_top: u16,
+    vis_h: u16,
+}
+
+pub struct CachedPreview {
+    pub protocol: StatefulProtocol,
+    pub source: image::DynamicImage,
+    pub width: u32,
+    pub height: u32,
+    cropped: Option<(CroppedPreviewKey, StatefulProtocol)>,
+}
+
+impl CachedPreview {
+    pub fn new(picker: &Picker, image: image::DynamicImage) -> Self {
+        let width = image.width();
+        let height = image.height();
+        let protocol = picker.new_resize_protocol(image.clone());
+        Self {
+            protocol,
+            source: image,
+            width,
+            height,
+            cropped: None,
+        }
+    }
+
+    pub fn cropped_protocol(
+        &mut self,
+        picker: &Picker,
+        avail_w: u16,
+        full_h: u16,
+        clip_top: u16,
+        vis_h: u16,
+    ) -> &mut StatefulProtocol {
+        let key = CroppedPreviewKey {
+            avail_w,
+            full_h,
+            clip_top,
+            vis_h,
+        };
+        let needs_rebuild = !matches!(&self.cropped, Some((k, _)) if *k == key);
+        if needs_rebuild {
+            let (fw, fh) = picker.font_size();
+            let fw = fw.max(1) as u32;
+            let fh = fh.max(1) as u32;
+            let target_w_px = (avail_w as u32).saturating_mul(fw).max(1);
+            let target_h_px = (full_h as u32).saturating_mul(fh).max(1);
+            let resized = self
+                .source
+                .resize(target_w_px, target_h_px, FilterType::Triangle);
+            let crop_y = (clip_top as u32).saturating_mul(fh).min(resized.height());
+            let crop_h = (vis_h as u32)
+                .saturating_mul(fh)
+                .min(resized.height().saturating_sub(crop_y))
+                .max(1);
+            let cropped = resized.crop_imm(0, crop_y, resized.width().max(1), crop_h);
+            let proto = picker.new_resize_protocol(cropped);
+            self.cropped = Some((key, proto));
+        }
+        &mut self.cropped.as_mut().expect("cropped preview populated").1
+    }
+}
+
 pub struct AppState {
     pub snapshot: HubSnapshot,
     pub query: String,
@@ -145,7 +213,7 @@ pub struct AppState {
     pub attachment_picker_open: bool,
     pub attachment_picker_index: usize,
     pub image_picker: Picker,
-    pub attachment_preview_cache: HashMap<String, Result<StatefulProtocol, String>>,
+    pub attachment_preview_cache: HashMap<String, Result<CachedPreview, String>>,
     pub attachment_preview_inflight: HashSet<String>,
     pub should_quit: bool,
 }
@@ -394,6 +462,16 @@ pub fn render(frame: &mut Frame, state: &mut AppState) {
         &mut state.list_state,
     );
 
+    let inline_media = if state.active_tab == DetailTab::Overview && !state.attachment_picker_open {
+        selected_task_ref.map(|t| InlineMediaCtx {
+            ticket_key: &t.key,
+            previews: &mut state.attachment_preview_cache,
+            picker: &state.image_picker,
+        })
+    } else {
+        None
+    };
+
     let detail_res = render_task_detail(
         frame,
         main_chunks[2],
@@ -402,6 +480,7 @@ pub fn render(frame: &mut Frame, state: &mut AppState) {
         state.selected_version_index,
         state.detail_scroll,
         state.now_ms_val,
+        inline_media,
     );
     state.detail_content_area = detail_res.content_area;
     state.tab_rects = detail_res.tab_rects;
@@ -569,9 +648,9 @@ fn render_attachment_picker(
     if preview_area.height > 0 && preview_area.width > 0 {
         let cache_key = attachment_cache_key(&task.key, &attachments[selected]);
         match state.attachment_preview_cache.get_mut(&cache_key) {
-            Some(Ok(protocol)) => {
+            Some(Ok(preview)) => {
                 let image_widget = StatefulImage::default();
-                frame.render_stateful_widget(image_widget, preview_area, protocol);
+                frame.render_stateful_widget(image_widget, preview_area, &mut preview.protocol);
             }
             Some(Err(err)) => {
                 let y = preview_area.y + preview_area.height.saturating_sub(2) / 2;
@@ -970,6 +1049,36 @@ fn prefetch_attachment_previews(
             }
         }
     });
+}
+
+fn ensure_selected_media_prefetched(
+    state: &mut AppState,
+    config: &HubConfig,
+    tx: &mpsc::Sender<AppEvent>,
+) {
+    if state.active_tab != DetailTab::Overview {
+        return;
+    }
+    let Some(task_key) = state.selected_key.clone() else {
+        return;
+    };
+    let media: Vec<TicketAttachment> = state
+        .snapshot
+        .tasks
+        .iter()
+        .find(|t| t.key == task_key)
+        .and_then(|t| t.ticket.as_ref())
+        .map(|t| {
+            t.attachments
+                .iter()
+                .filter(|a| a.is_media())
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    if !media.is_empty() {
+        prefetch_attachment_previews(state, config, tx, &task_key, &media, 0);
+    }
 }
 
 fn close_attachment_picker(state: &mut AppState) {
@@ -1399,6 +1508,7 @@ pub fn run_tui(db: &Connection, config: &HubConfig) -> Result<(), String> {
 
     loop {
         state.expire_toast();
+        ensure_selected_media_prefetched(&mut state, config, &tx);
         guard
             .terminal
             .draw(|frame| render(frame, &mut state))
@@ -1438,7 +1548,7 @@ pub fn run_tui(db: &Connection, config: &HubConfig) -> Result<(), String> {
                 }
                 AppEvent::AttachmentPreviewLoaded { cache_key, result } => {
                     state.attachment_preview_inflight.remove(&cache_key);
-                    let entry = result.map(|img| state.image_picker.new_resize_protocol(img));
+                    let entry = result.map(|img| CachedPreview::new(&state.image_picker, img));
                     state.attachment_preview_cache.insert(cache_key, entry);
                 }
             }
@@ -1454,9 +1564,7 @@ pub fn run_tui(db: &Connection, config: &HubConfig) -> Result<(), String> {
             last_sync_tick = Instant::now();
         }
 
-        let poll_timeout = if state.attachment_picker_open
-            && !state.attachment_preview_inflight.is_empty()
-        {
+        let poll_timeout = if !state.attachment_preview_inflight.is_empty() {
             Duration::from_millis(16)
         } else {
             Duration::from_millis(100)
@@ -1955,7 +2063,7 @@ mod tests {
         let img = image::DynamicImage::new_rgba8(16, 16);
         state.attachment_preview_cache.insert(
             "ZBX-28001:2".to_string(),
-            Ok(state.image_picker.new_resize_protocol(img)),
+            Ok(super::CachedPreview::new(&state.image_picker, img)),
         );
         terminal
             .draw(|f| render(f, &mut state))
@@ -1969,6 +2077,74 @@ mod tests {
             &tx,
         );
         assert!(!state.attachment_picker_open);
+    }
+
+    #[test]
+    fn renders_inline_media_in_overview_and_handles_scroll_clipping() {
+        use crate::types::TicketAttachment;
+        let mut snap = sample_snapshot();
+        if let Some(ticket) = snap.tasks[0].ticket.as_mut() {
+            ticket.description = "Before image\n!before.png!\nAfter image".to_string();
+            ticket.attachments = vec![
+                TicketAttachment {
+                    id: "1".to_string(),
+                    filename: "before.png".to_string(),
+                    mime_type: "image/png".to_string(),
+                    size: 2048,
+                    content_url: "https://support.zabbix.com/secure/attachment/1/before.png"
+                        .to_string(),
+                    author: "Alice".to_string(),
+                    created: "2026-04-12T10:00:00.000+0000".to_string(),
+                    created_ms: 1_700_000_000_000,
+                },
+                TicketAttachment {
+                    id: "2".to_string(),
+                    filename: "repro.mp4".to_string(),
+                    mime_type: "video/mp4".to_string(),
+                    size: 4096,
+                    content_url: "https://support.zabbix.com/secure/attachment/2/repro.mp4"
+                        .to_string(),
+                    author: "Bob".to_string(),
+                    created: "2026-04-12T10:05:00.000+0000".to_string(),
+                    created_ms: 1_700_000_300_000,
+                },
+            ];
+        }
+
+        let mut state = AppState::new(snap);
+        let backend = ratatui::backend::TestBackend::new(120, 32);
+        let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+
+        // Before previews finish loading, show loading placeholders.
+        terminal
+            .draw(|f| render(f, &mut state))
+            .expect("render with loading inline media should succeed");
+        let buf_loading = terminal.backend().buffer();
+        let mut loading_text = String::new();
+        for y in 0..32 {
+            for x in 0..120 {
+                loading_text.push_str(buf_loading[(x, y)].symbol());
+            }
+            loading_text.push('\n');
+        }
+        assert_eq!(loading_text.matches("loading preview…").count(), 1);
+
+        // Populate preview cache for the embedded image and render fully visible and scrolled.
+        let img = image::DynamicImage::new_rgba8(64, 32);
+        state.attachment_preview_cache.insert(
+            "ZBX-28001:1".to_string(),
+            Ok(super::CachedPreview::new(&state.image_picker, img)),
+        );
+        terminal
+            .draw(|f| render(f, &mut state))
+            .expect("render with loaded inline media should succeed");
+        assert!(state.detail_max_scroll > 0);
+
+        // Scroll partway into the inline image to exercise cropped rendering.
+        state.detail_scroll = 4;
+        terminal
+            .draw(|f| render(f, &mut state))
+            .expect("render with scrolled inline media should succeed");
     }
 
     #[test]

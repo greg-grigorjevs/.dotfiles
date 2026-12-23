@@ -1,17 +1,20 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Padding, Paragraph, Wrap};
 use ratatui::Frame;
+use ratatui_image::picker::Picker;
+use ratatui_image::StatefulImage;
 use serde::{Deserialize, Serialize};
 use unicode_width::UnicodeWidthStr;
 
 use crate::types::{TaskRecord, TicketAttachment};
 use crate::ui::format::{agent_state_color, build_result_color, format_relative_time};
-use crate::ui::markdown::render_markdown;
+use crate::ui::markdown::render_markdown_with_media;
 use crate::ui::theme;
+use crate::ui::CachedPreview;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -45,6 +48,85 @@ pub struct DetailRenderResult {
     pub tab_rects: [(DetailTab, Rect); 3],
     pub attachment_rects: Vec<(usize, Rect)>,
     pub max_scroll: u16,
+}
+
+pub struct InlineMediaCtx<'a> {
+    pub ticket_key: &'a str,
+    pub previews: &'a mut HashMap<String, Result<CachedPreview, String>>,
+    pub picker: &'a Picker,
+}
+
+struct InlineImageSlot {
+    cache_key: String,
+    line_idx: usize,
+    height: u16,
+}
+
+const MAX_INLINE_IMAGE_ROWS: u16 = 14;
+
+fn inline_image_rows(img_w: u32, img_h: u32, avail_w_cells: u16, font_size: (u16, u16)) -> u16 {
+    if img_w == 0 || img_h == 0 || avail_w_cells == 0 {
+        return 0;
+    }
+    let fw = font_size.0.max(1) as f64;
+    let fh = font_size.1.max(1) as f64;
+    let target_w_px = (avail_w_cells as f64) * fw;
+    let scaled_h_px = target_w_px * (img_h as f64) / (img_w as f64);
+    let rows = (scaled_h_px / fh).ceil() as u16;
+    rows.clamp(1, MAX_INLINE_IMAGE_ROWS)
+}
+
+fn push_inline_media_slot(
+    lines: &mut Vec<Line<'static>>,
+    slots: &mut Vec<InlineImageSlot>,
+    rendered_inline: &mut HashSet<usize>,
+    att_idx: usize,
+    attachments: &[TicketAttachment],
+    media: Option<&InlineMediaCtx<'_>>,
+    content_width: u16,
+    indent: &str,
+) {
+    let Some(att) = attachments.get(att_idx) else {
+        return;
+    };
+    if !att.is_media() {
+        return;
+    }
+    let Some(ctx) = media else {
+        return;
+    };
+    if !rendered_inline.insert(att_idx) {
+        return;
+    }
+    let cache_key = format!("{}:{}", ctx.ticket_key, att.id);
+    match ctx.previews.get(&cache_key) {
+        Some(Ok(preview)) => {
+            let rows = inline_image_rows(
+                preview.width,
+                preview.height,
+                content_width,
+                ctx.picker.font_size(),
+            );
+            if rows > 0 {
+                let line_idx = lines.len();
+                for _ in 0..rows {
+                    lines.push(Line::raw(""));
+                }
+                slots.push(InlineImageSlot {
+                    cache_key,
+                    line_idx,
+                    height: rows,
+                });
+            }
+        }
+        Some(Err(_)) => {}
+        None => {
+            lines.push(Line::styled(
+                format!("{indent}loading preview…"),
+                Style::default().fg(theme::DIM),
+            ));
+        }
+    }
 }
 
 fn attachment_kind_color(att: &TicketAttachment) -> Color {
@@ -123,6 +205,7 @@ pub fn render_task_detail(
     selected_version_index: usize,
     scroll: u16,
     now_ms_val: i64,
+    mut inline_media: Option<InlineMediaCtx<'_>>,
 ) -> DetailRenderResult {
     let title = match task {
         Some(t) => format!(" {} ", t.key),
@@ -359,6 +442,9 @@ pub fn render_task_detail(
     // Tab content
     let mut content_lines: Vec<Line<'static>> = Vec::new();
     let mut attachment_line_indices: Vec<(usize, usize)> = Vec::new();
+    let mut inline_slots: Vec<InlineImageSlot> = Vec::new();
+    let mut rendered_inline: HashSet<usize> = HashSet::new();
+    let content_inner_width = chunks[1].width.saturating_sub(2).max(1);
     let attachments: &[TicketAttachment] = task
         .ticket
         .as_ref()
@@ -375,12 +461,26 @@ pub fn render_task_detail(
                             .fg(theme::ACCENT)
                             .add_modifier(Modifier::BOLD),
                     ));
-                    let desc_lines = render_markdown(
+                    let desc_lines = render_markdown_with_media(
                         &ticket.description,
                         Style::default().fg(theme::MUTED),
                         attachments,
                     );
-                    content_lines.extend(desc_lines);
+                    for (line, media_refs) in desc_lines {
+                        content_lines.push(line);
+                        for att_idx in media_refs {
+                            push_inline_media_slot(
+                                &mut content_lines,
+                                &mut inline_slots,
+                                &mut rendered_inline,
+                                att_idx,
+                                attachments,
+                                inline_media.as_ref(),
+                                content_inner_width,
+                                "  ",
+                            );
+                        }
+                    }
                     content_lines.push(Line::raw(""));
                 }
             }
@@ -508,19 +608,61 @@ pub fn render_task_detail(
                     } else {
                         theme::DIM
                     };
-                    let md_lines = render_markdown(
+                    let md_lines = render_markdown_with_media(
                         &comment.body,
                         Style::default().fg(theme::TEXT),
                         attachments,
                     );
+                    let mut comment_body = Vec::with_capacity(md_lines.len());
+                    let mut comment_media_positions: Vec<(usize, Vec<usize>)> = Vec::new();
+                    for (line, media_refs) in md_lines {
+                        if !media_refs.is_empty() {
+                            comment_media_positions.push((comment_body.len(), media_refs));
+                        }
+                        comment_body.push(line);
+                    }
+                    let card_start = content_lines.len();
                     push_comment_card(
                         &mut content_lines,
                         border_color,
                         header_text,
                         header_style,
-                        md_lines,
+                        comment_body,
                         content_width,
                     );
+                    // Insert inline media slots directly after their referencing lines in reverse order
+                    // so earlier indices stay valid.
+                    let body_offset = card_start + 1;
+                    for (rel_idx, media_refs) in comment_media_positions.into_iter().rev() {
+                        let insert_at = (body_offset + rel_idx + 1).min(content_lines.len());
+                        let mut slot_lines = Vec::new();
+                        let mut slot_items = Vec::new();
+                        for att_idx in media_refs {
+                            push_inline_media_slot(
+                                &mut slot_lines,
+                                &mut slot_items,
+                                &mut rendered_inline,
+                                att_idx,
+                                attachments,
+                                inline_media.as_ref(),
+                                content_inner_width,
+                                "  ",
+                            );
+                        }
+                        let added = slot_lines.len();
+                        if added > 0 {
+                            for slot in &mut inline_slots {
+                                if slot.line_idx >= insert_at {
+                                    slot.line_idx += added;
+                                }
+                            }
+                            for mut slot in slot_items {
+                                slot.line_idx += insert_at;
+                                inline_slots.push(slot);
+                            }
+                            content_lines.splice(insert_at..insert_at, slot_lines);
+                        }
+                    }
                     if idx + 1 < ordered.len() {
                         content_lines.push(Line::raw(""));
                     }
@@ -790,11 +932,58 @@ pub fn render_task_detail(
         }
     }
 
+    // Compute screen positions before moving `content_lines` into `Paragraph`.
+    let resolved_inline_slots: Vec<(String, u16, u16)> = inline_slots
+        .into_iter()
+        .map(|slot| {
+            let slot_top = count_wrapped_lines(&content_lines[..slot.line_idx], content_inner.width.max(1));
+            (slot.cache_key, slot_top, slot.height)
+        })
+        .collect();
+
     let para = Paragraph::new(content_lines)
         .wrap(Wrap { trim: false })
         .block(content_block)
         .scroll((clamped_scroll, 0));
     frame.render_widget(para, content_area);
+
+    if let Some(ctx) = inline_media.as_mut() {
+        let viewport_bottom = clamped_scroll.saturating_add(content_inner.height);
+        for (cache_key, slot_top, slot_h) in resolved_inline_slots {
+            if slot_h == 0 || content_inner.width == 0 || content_inner.height == 0 {
+                continue;
+            }
+            let slot_bottom = slot_top.saturating_add(slot_h);
+            let vis_top = slot_top.max(clamped_scroll);
+            let vis_bottom = slot_bottom.min(viewport_bottom);
+            if vis_top >= vis_bottom {
+                continue;
+            }
+            let vis_h = vis_bottom - vis_top;
+            let render_rect = Rect {
+                x: content_inner.x,
+                y: content_inner.y + (vis_top - clamped_scroll),
+                width: content_inner.width,
+                height: vis_h,
+            };
+            if let Some(Ok(preview)) = ctx.previews.get_mut(&cache_key) {
+                let image_widget = StatefulImage::default();
+                if vis_top == slot_top && vis_bottom == slot_bottom {
+                    frame.render_stateful_widget(image_widget, render_rect, &mut preview.protocol);
+                } else {
+                    let clip_top = vis_top - slot_top;
+                    let proto = preview.cropped_protocol(
+                        ctx.picker,
+                        content_inner.width,
+                        slot_h,
+                        clip_top,
+                        vis_h,
+                    );
+                    frame.render_stateful_widget(image_widget, render_rect, proto);
+                }
+            }
+        }
+    }
 
     DetailRenderResult {
         content_area,
