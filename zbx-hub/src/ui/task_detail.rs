@@ -47,6 +47,7 @@ pub struct DetailRenderResult {
     pub content_area: Rect,
     pub tab_rects: [(DetailTab, Rect); 3],
     pub attachment_rects: Vec<(usize, Rect)>,
+    pub inline_image_rects: Vec<(usize, Rect)>,
     pub max_scroll: u16,
 }
 
@@ -57,6 +58,7 @@ pub struct InlineMediaCtx<'a> {
 }
 
 struct InlineImageSlot {
+    att_idx: usize,
     cache_key: String,
     line_idx: usize,
     height: u16,
@@ -113,6 +115,7 @@ fn push_inline_media_slot(
                     lines.push(Line::raw(""));
                 }
                 slots.push(InlineImageSlot {
+                    att_idx,
                     cache_key,
                     line_idx,
                     height: rows,
@@ -242,6 +245,7 @@ pub fn render_task_detail(
                 (DetailTab::Sessions, Rect::default()),
             ],
             attachment_rects: Vec::new(),
+            inline_image_rects: Vec::new(),
             max_scroll: 0,
         };
     };
@@ -933,11 +937,11 @@ pub fn render_task_detail(
     }
 
     // Compute screen positions before moving `content_lines` into `Paragraph`.
-    let resolved_inline_slots: Vec<(String, u16, u16)> = inline_slots
+    let resolved_inline_slots: Vec<(usize, String, u16, u16)> = inline_slots
         .into_iter()
         .map(|slot| {
             let slot_top = count_wrapped_lines(&content_lines[..slot.line_idx], content_inner.width.max(1));
-            (slot.cache_key, slot_top, slot.height)
+            (slot.att_idx, slot.cache_key, slot_top, slot.height)
         })
         .collect();
 
@@ -947,9 +951,10 @@ pub fn render_task_detail(
         .scroll((clamped_scroll, 0));
     frame.render_widget(para, content_area);
 
+    let mut inline_image_rects = Vec::new();
     if let Some(ctx) = inline_media.as_mut() {
         let viewport_bottom = clamped_scroll.saturating_add(content_inner.height);
-        for (cache_key, slot_top, slot_h) in resolved_inline_slots {
+        for (att_idx, cache_key, slot_top, slot_h) in resolved_inline_slots {
             if slot_h == 0 || content_inner.width == 0 || content_inner.height == 0 {
                 continue;
             }
@@ -967,6 +972,7 @@ pub fn render_task_detail(
                 height: vis_h,
             };
             if let Some(Ok(preview)) = ctx.previews.get_mut(&cache_key) {
+                inline_image_rects.push((att_idx, render_rect));
                 let image_widget = StatefulImage::default();
                 if vis_top == slot_top && vis_bottom == slot_bottom {
                     frame.render_stateful_widget(image_widget, render_rect, &mut preview.protocol);
@@ -989,6 +995,7 @@ pub fn render_task_detail(
         content_area,
         tab_rects,
         attachment_rects,
+        inline_image_rects,
         max_scroll,
     }
 }

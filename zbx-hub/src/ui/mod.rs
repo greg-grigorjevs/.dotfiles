@@ -210,8 +210,10 @@ pub struct AppState {
     pub detail_content_area: Rect,
     pub tab_rects: [(DetailTab, Rect); 3],
     pub attachment_rects: Vec<(usize, Rect)>,
+    pub inline_image_rects: Vec<(usize, Rect)>,
     pub attachment_picker_open: bool,
     pub attachment_picker_index: usize,
+    pub attachment_picker_zoomed: bool,
     pub image_picker: Picker,
     pub attachment_preview_cache: HashMap<String, Result<CachedPreview, String>>,
     pub attachment_preview_inflight: HashSet<String>,
@@ -243,8 +245,10 @@ impl AppState {
                 (DetailTab::Sessions, Rect::default()),
             ],
             attachment_rects: Vec::new(),
+            inline_image_rects: Vec::new(),
             attachment_picker_open: false,
             attachment_picker_index: 0,
+            attachment_picker_zoomed: false,
             image_picker: Picker::from_fontsize((8, 16)),
             attachment_preview_cache: HashMap::new(),
             attachment_preview_inflight: HashSet::new(),
@@ -485,6 +489,7 @@ pub fn render(frame: &mut Frame, state: &mut AppState) {
     state.detail_content_area = detail_res.content_area;
     state.tab_rects = detail_res.tab_rects;
     state.attachment_rects = detail_res.attachment_rects;
+    state.inline_image_rects = detail_res.inline_image_rects;
     state.detail_max_scroll = detail_res.max_scroll;
     if state.detail_scroll > state.detail_max_scroll {
         state.detail_scroll = state.detail_max_scroll;
@@ -524,6 +529,51 @@ fn render_attachment_picker(
         return;
     }
 
+    let selected = state
+        .attachment_picker_index
+        .min(attachments.len().saturating_sub(1));
+    let proto = protocol_label(state.image_picker.protocol_type());
+
+    if state.attachment_picker_zoomed {
+        let modal_area = area;
+        let att = &attachments[selected];
+        frame.render_widget(Clear, modal_area);
+        let hint_text = "z/f unzoom · j/k move · ⏎ open · Space Quick Look · o browser · 1-9 jump · Esc back";
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(theme::FOCUS_BORDER))
+            .style(Style::default().bg(theme::PANEL_BG))
+            .title(Span::styled(
+                format!(
+                    " {} [{}/{}] {} · {} ",
+                    task.key,
+                    selected + 1,
+                    attachments.len(),
+                    att.filename,
+                    att.format_size()
+                ),
+                Style::default()
+                    .fg(theme::ACCENT)
+                    .add_modifier(Modifier::BOLD),
+            ))
+            .title_top(
+                Line::styled(format!(" {proto} "), Style::default().fg(theme::DIM))
+                    .right_aligned(),
+            )
+            .title_bottom(Line::styled(
+                format!(
+                    " {} ",
+                    truncate_width(hint_text, modal_area.width.saturating_sub(4) as usize)
+                ),
+                Style::default().fg(theme::DIM),
+            ));
+        let preview_area = block.inner(modal_area);
+        frame.render_widget(block, modal_area);
+        render_attachment_preview(frame, preview_area, &task.key, att, state);
+        return;
+    }
+
     let modal_w = area.width.saturating_sub(6).clamp(44, 120);
     let modal_h = area.height.saturating_sub(4).clamp(12, 42);
     let x = area.x + (area.width.saturating_sub(modal_w)) / 2;
@@ -535,7 +585,6 @@ fn render_attachment_picker(
         height: modal_h,
     };
 
-    let proto = protocol_label(state.image_picker.protocol_type());
     frame.render_widget(Clear, modal_area);
     let block = Block::default()
         .borders(Borders::ALL)
@@ -571,9 +620,6 @@ fn render_attachment_picker(
         .split(inner);
 
     let list_height = rows[0].height as usize;
-    let selected = state
-        .attachment_picker_index
-        .min(attachments.len().saturating_sub(1));
     let start = if list_height > 0 && selected >= list_height {
         selected - list_height + 1
     } else {
@@ -645,66 +691,77 @@ fn render_attachment_picker(
     );
 
     let preview_area = rows[2];
-    if preview_area.height > 0 && preview_area.width > 0 {
-        let cache_key = attachment_cache_key(&task.key, &attachments[selected]);
-        match state.attachment_preview_cache.get_mut(&cache_key) {
-            Some(Ok(preview)) => {
-                let image_widget = StatefulImage::default();
-                frame.render_stateful_widget(image_widget, preview_area, &mut preview.protocol);
-            }
-            Some(Err(err)) => {
-                let y = preview_area.y + preview_area.height.saturating_sub(2) / 2;
-                let msg_area = Rect {
-                    x: preview_area.x,
-                    y,
-                    width: preview_area.width,
-                    height: preview_area.height.saturating_sub(y - preview_area.y).min(2),
-                };
-                frame.render_widget(
-                    Paragraph::new(vec![
-                        Line::styled(
-                            truncate_width(err, preview_area.width as usize),
-                            Style::default().fg(theme::MUTED),
-                        ),
-                        Line::styled(
-                            "Press ⏎ to open or Space for Quick Look",
-                            Style::default().fg(theme::DIM),
-                        ),
-                    ])
-                    .centered(),
-                    msg_area,
-                );
-            }
-            None => {
-                let y = preview_area.y + preview_area.height / 2;
-                let line_area = Rect {
-                    x: preview_area.x,
-                    y,
-                    width: preview_area.width,
-                    height: 1,
-                };
-                frame.render_widget(
-                    Paragraph::new(Line::styled(
-                        "Loading preview…",
-                        Style::default().fg(theme::MUTED),
-                    ))
-                    .centered(),
-                    line_area,
-                );
-            }
-        }
-    }
+    render_attachment_preview(frame, preview_area, &task.key, &attachments[selected], state);
 
     frame.render_widget(
         Paragraph::new(Line::styled(
             truncate_width(
-                "j/k move · ⏎ open · Space Quick Look · o browser · 1-9 jump · Esc close",
+                "j/k move · z zoom · ⏎ open · Space Quick Look · o browser · 1-9 jump · Esc close",
                 rows[3].width as usize,
             ),
             Style::default().fg(theme::DIM),
         )),
         rows[3],
     );
+}
+
+fn render_attachment_preview(
+    frame: &mut Frame,
+    preview_area: Rect,
+    task_key: &str,
+    attachment: &crate::types::TicketAttachment,
+    state: &mut AppState,
+) {
+    if preview_area.height == 0 || preview_area.width == 0 {
+        return;
+    }
+    let cache_key = attachment_cache_key(task_key, attachment);
+    match state.attachment_preview_cache.get_mut(&cache_key) {
+        Some(Ok(preview)) => {
+            let image_widget = StatefulImage::default();
+            frame.render_stateful_widget(image_widget, preview_area, &mut preview.protocol);
+        }
+        Some(Err(err)) => {
+            let y = preview_area.y + preview_area.height.saturating_sub(2) / 2;
+            let msg_area = Rect {
+                x: preview_area.x,
+                y,
+                width: preview_area.width,
+                height: preview_area.height.saturating_sub(y - preview_area.y).min(2),
+            };
+            frame.render_widget(
+                Paragraph::new(vec![
+                    Line::styled(
+                        truncate_width(err, preview_area.width as usize),
+                        Style::default().fg(theme::MUTED),
+                    ),
+                    Line::styled(
+                        "Press ⏎ to open or Space for Quick Look",
+                        Style::default().fg(theme::DIM),
+                    ),
+                ])
+                .centered(),
+                msg_area,
+            );
+        }
+        None => {
+            let y = preview_area.y + preview_area.height / 2;
+            let line_area = Rect {
+                x: preview_area.x,
+                y,
+                width: preview_area.width,
+                height: 1,
+            };
+            frame.render_widget(
+                Paragraph::new(Line::styled(
+                    "Loading preview…",
+                    Style::default().fg(theme::MUTED),
+                ))
+                .centered(),
+                line_area,
+            );
+        }
+    }
 }
 
 fn render_header(frame: &mut Frame, area: Rect, state: &AppState) {
@@ -877,7 +934,11 @@ fn render_footer(frame: &mut Frame, area: Rect, state: &AppState) {
     frame.render_widget(block, area);
 
     let hint = if state.attachment_picker_open {
-        "j/k move · ⏎ open · Space Quick Look · o browser · 1-9 jump · Esc close"
+        if state.attachment_picker_zoomed {
+            "z/f unzoom · j/k move · ⏎ open · Space Quick Look · o browser · 1-9 jump · Esc back"
+        } else {
+            "j/k move · z zoom · ⏎ open · Space Quick Look · o browser · 1-9 jump · Esc close"
+        }
     } else if state.search_focused {
         "type to filter · ↑/↓ move · Tab/S-Tab tabs · Ctrl+d scroll · Ctrl+u clear · ⏎ open · Esc done"
     } else {
@@ -1083,6 +1144,7 @@ fn ensure_selected_media_prefetched(
 
 fn close_attachment_picker(state: &mut AppState) {
     state.attachment_picker_open = false;
+    state.attachment_picker_zoomed = false;
 }
 
 fn reload_from_db(db: &Connection, config: &HubConfig, state: &mut AppState) {
@@ -1127,8 +1189,18 @@ fn handle_key_event(
         }
         let max_idx = attachments.len().saturating_sub(1);
         match key.code {
-            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('a') => {
+            KeyCode::Esc => {
+                if state.attachment_picker_zoomed {
+                    state.attachment_picker_zoomed = false;
+                } else {
+                    close_attachment_picker(state);
+                }
+            }
+            KeyCode::Char('q') | KeyCode::Char('a') => {
                 close_attachment_picker(state);
+            }
+            KeyCode::Char('z') | KeyCode::Char('f') => {
+                state.attachment_picker_zoomed = !state.attachment_picker_zoomed;
             }
             KeyCode::Char('j') | KeyCode::Down => {
                 state.attachment_picker_index =
@@ -1347,6 +1419,7 @@ fn handle_key_event(
                 if !attachments.is_empty() {
                     state.attachment_picker_open = true;
                     state.attachment_picker_index = 0;
+                    state.attachment_picker_zoomed = false;
                     prefetch_attachment_previews(state, config, tx, &task_key, &attachments, 0);
                 } else {
                     state.show_toast(format!("No attachments for {task_key}"), false);
@@ -1430,6 +1503,34 @@ fn handle_mouse_event(
             for (tab, rect) in state.tab_rects {
                 if rect_contains(rect, col, row) {
                     state.set_tab(tab);
+                    return;
+                }
+            }
+            for (att_idx, rect) in &state.inline_image_rects {
+                if rect_contains(*rect, col, row) {
+                    let target_idx = *att_idx;
+                    let list = state.filtered_tasks();
+                    if let Some((_, task)) = state.selected_task_in(&list) {
+                        let task_key = task.key.clone();
+                        let attachments = task
+                            .ticket
+                            .as_ref()
+                            .map(|t| t.attachments.clone())
+                            .unwrap_or_default();
+                        if target_idx < attachments.len() {
+                            state.attachment_picker_open = true;
+                            state.attachment_picker_index = target_idx;
+                            state.attachment_picker_zoomed = true;
+                            prefetch_attachment_previews(
+                                state,
+                                config,
+                                tx,
+                                &task_key,
+                                &attachments,
+                                target_idx,
+                            );
+                        }
+                    }
                     return;
                 }
             }
@@ -2069,6 +2170,40 @@ mod tests {
             .draw(|f| render(f, &mut state))
             .expect("render with ready image preview should succeed");
 
+        // Toggle fullscreen zoom/lightbox mode inside the attachment picker.
+        handle_key_event(
+            KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE),
+            &mut state,
+            &db,
+            &cfg,
+            &tx,
+        );
+        assert!(state.attachment_picker_zoomed);
+        terminal
+            .draw(|f| render(f, &mut state))
+            .expect("render with zoomed attachment preview should succeed");
+        let zoomed_buf = terminal.backend().buffer();
+        let mut zoomed_text = String::new();
+        for y in 0..32 {
+            for x in 0..120 {
+                zoomed_text.push_str(zoomed_buf[(x, y)].symbol());
+            }
+            zoomed_text.push('\n');
+        }
+        assert!(zoomed_text.contains("repro.mp4"));
+        assert!(zoomed_text.contains("unzoom"));
+
+        // First Esc exits zoom back to the picker list; second Esc closes the picker.
+        handle_key_event(
+            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+            &mut state,
+            &db,
+            &cfg,
+            &tx,
+        );
+        assert!(state.attachment_picker_open);
+        assert!(!state.attachment_picker_zoomed);
+
         handle_key_event(
             KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
             &mut state,
@@ -2139,6 +2274,31 @@ mod tests {
             .draw(|f| render(f, &mut state))
             .expect("render with loaded inline media should succeed");
         assert!(state.detail_max_scroll > 0);
+
+        // Clicking a rendered inline image opens the zoomed lightbox on that attachment.
+        use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+        use super::{close_attachment_picker, handle_mouse_event};
+
+        assert_eq!(state.inline_image_rects.len(), 1);
+        let (clicked_idx, img_rect) = state.inline_image_rects[0];
+        assert_eq!(clicked_idx, 0);
+        let cfg = sample_config();
+        let (tx, _rx) = mpsc::channel::<AppEvent>();
+        handle_mouse_event(
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: img_rect.x,
+                row: img_rect.y,
+                modifiers: KeyModifiers::NONE,
+            },
+            &mut state,
+            &cfg,
+            &tx,
+        );
+        assert!(state.attachment_picker_open);
+        assert!(state.attachment_picker_zoomed);
+        assert_eq!(state.attachment_picker_index, 0);
+        close_attachment_picker(&mut state);
 
         // Scroll partway into the inline image to exercise cropped rendering.
         state.detail_scroll = 4;
