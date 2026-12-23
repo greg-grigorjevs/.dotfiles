@@ -45,7 +45,7 @@ pub fn attachment_cache_path(
         .join(format!("{safe_id}-{safe_name}"))
 }
 
-fn ensure_attachment_downloaded(
+pub fn ensure_attachment_downloaded(
     config: &HubConfig,
     ticket_key: &str,
     attachment: &TicketAttachment,
@@ -73,6 +73,55 @@ fn ensure_attachment_downloaded(
         "Jira attachment",
     )?;
     Ok(path)
+}
+
+pub fn ensure_attachment_preview_image(
+    config: &HubConfig,
+    ticket_key: &str,
+    attachment: &TicketAttachment,
+) -> Result<PathBuf, String> {
+    let path = ensure_attachment_downloaded(config, ticket_key, attachment)?;
+    if attachment.is_image() {
+        return Ok(path);
+    }
+
+    let safe_key = sanitize_filename(ticket_key);
+    let thumb_dir = config.attachments_dir.join(safe_key).join(".thumbs");
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| "Invalid attachment path".to_string())?;
+    let thumb_path = thumb_dir.join(format!("{file_name}.png"));
+    if thumb_path.is_file() {
+        return Ok(thumb_path);
+    }
+
+    std::fs::create_dir_all(&thumb_dir)
+        .map_err(|e| format!("Failed to create thumbnail dir: {e}"))?;
+
+    let output = Command::new("qlmanage")
+        .args(["-t", "-s", "1024", "-o"])
+        .arg(&thumb_dir)
+        .arg(&path)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| format!("Failed to run qlmanage: {e}"))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(if stderr.is_empty() {
+            format!("No inline preview available for {}", attachment.filename)
+        } else {
+            stderr
+        });
+    }
+
+    if !thumb_path.is_file() {
+        return Err(format!("No inline preview available for {}", attachment.filename));
+    }
+
+    Ok(thumb_path)
 }
 
 pub fn open_attachment(

@@ -5,6 +5,7 @@ pub mod task_list;
 pub mod theme;
 
 use std::cmp::Ordering;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Stdout};
 use std::sync::mpsc;
 use std::thread;
@@ -20,18 +21,21 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, ListState, Padding, Paragraph};
 use ratatui::Frame;
+use ratatui_image::picker::{Picker, ProtocolType};
+use ratatui_image::protocol::StatefulProtocol;
+use ratatui_image::StatefulImage;
 use rusqlite::Connection;
 use unicode_width::UnicodeWidthStr;
 
 use crate::actions::{
-    close_task_session, focus_task_workspace, open_attachment, open_external_url,
-    open_lazygit_for_task, AttachmentOpenMode,
+    close_task_session, ensure_attachment_preview_image, focus_task_workspace, open_attachment,
+    open_external_url, open_lazygit_for_task, AttachmentOpenMode,
 };
 use crate::config::HubConfig;
 use crate::db::{mark_task_read, open_db};
 use crate::fuzzy::score_task;
 use crate::sync::{build_snapshot, sync_all};
-use crate::types::{now_ms, AgentState, HubSnapshot, TaskRecord, TicketRelation};
+use crate::types::{now_ms, AgentState, HubSnapshot, TaskRecord, TicketAttachment, TicketRelation};
 use crate::ui::format::{format_relative_time, truncate_width};
 use crate::ui::task_detail::{render_task_detail, DetailTab};
 use crate::ui::task_list::render_task_list;
@@ -91,6 +95,10 @@ pub enum AppEvent {
         is_error: bool,
         trigger_sync: bool,
     },
+    AttachmentPreviewLoaded {
+        cache_key: String,
+        result: Result<image::DynamicImage, String>,
+    },
 }
 
 struct Toast {
@@ -119,6 +127,9 @@ pub struct AppState {
     pub attachment_rects: Vec<(usize, Rect)>,
     pub attachment_picker_open: bool,
     pub attachment_picker_index: usize,
+    pub image_picker: Picker,
+    pub attachment_preview_cache: HashMap<String, Result<StatefulProtocol, String>>,
+    pub attachment_preview_inflight: HashSet<String>,
     pub should_quit: bool,
 }
 
@@ -149,6 +160,9 @@ impl AppState {
             attachment_rects: Vec::new(),
             attachment_picker_open: false,
             attachment_picker_index: 0,
+            image_picker: Picker::from_fontsize((8, 16)),
+            attachment_preview_cache: HashMap::new(),
+            attachment_preview_inflight: HashSet::new(),
             should_quit: false,
         }
     }
@@ -349,11 +363,20 @@ pub fn render(frame: &mut Frame, state: &mut AppState) {
     }
 }
 
+fn protocol_label(protocol: ProtocolType) -> &'static str {
+    match protocol {
+        ProtocolType::Kitty => "kitty",
+        ProtocolType::Iterm2 => "iterm2",
+        ProtocolType::Sixel => "sixel",
+        ProtocolType::Halfblocks => "halfblocks",
+    }
+}
+
 fn render_attachment_picker(
     frame: &mut Frame,
     area: Rect,
     task: Option<&TaskRecord>,
-    state: &AppState,
+    state: &mut AppState,
 ) {
     let Some(task) = task else {
         return;
@@ -367,9 +390,8 @@ fn render_attachment_picker(
         return;
     }
 
-    let modal_w = area.width.saturating_sub(8).clamp(40, 86);
-    let desired_h = (attachments.len() as u16).saturating_add(5);
-    let modal_h = desired_h.min(area.height.saturating_sub(4)).max(7);
+    let modal_w = area.width.saturating_sub(6).clamp(44, 120);
+    let modal_h = area.height.saturating_sub(4).clamp(12, 42);
     let x = area.x + (area.width.saturating_sub(modal_w)) / 2;
     let y = area.y + (area.height.saturating_sub(modal_h)) / 2;
     let modal_area = Rect {
@@ -379,6 +401,7 @@ fn render_attachment_picker(
         height: modal_h,
     };
 
+    let proto = protocol_label(state.image_picker.protocol_type());
     frame.render_widget(Clear, modal_area);
     let block = Block::default()
         .borders(Borders::ALL)
@@ -391,11 +414,29 @@ fn render_attachment_picker(
             Style::default()
                 .fg(theme::ACCENT)
                 .add_modifier(Modifier::BOLD),
-        ));
+        ))
+        .title_top(
+            Line::styled(
+                format!(" {proto} "),
+                Style::default().fg(theme::DIM),
+            )
+            .right_aligned(),
+        );
     let inner = block.inner(modal_area);
     frame.render_widget(block, modal_area);
 
-    let list_height = inner.height.saturating_sub(2) as usize;
+    let max_list_rows = (attachments.len() as u16).min(6).max(1);
+    let rows = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(max_list_rows),
+            Constraint::Length(1),
+            Constraint::Min(0),
+            Constraint::Length(1),
+        ])
+        .split(inner);
+
+    let list_height = rows[0].height as usize;
     let selected = state
         .attachment_picker_index
         .min(attachments.len().saturating_sub(1));
@@ -428,7 +469,9 @@ fn render_attachment_picker(
         lines.push(Line::from(vec![
             Span::styled(
                 format!("{prefix}[{}] ", idx + 1),
-                Style::default().fg(if is_sel { theme::ACCENT } else { theme::DIM }).bg(bg),
+                Style::default()
+                    .fg(if is_sel { theme::ACCENT } else { theme::DIM })
+                    .bg(bg),
             ),
             Span::styled(
                 format!("[{:<4}] ", att.kind_label()),
@@ -459,26 +502,75 @@ fn render_attachment_picker(
             ),
         ]));
     }
+    frame.render_widget(Paragraph::new(lines), rows[0]);
 
-    if inner.height >= 2 {
-        let rows = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Min(0), Constraint::Length(1), Constraint::Length(1)])
-            .split(inner);
-        frame.render_widget(Paragraph::new(lines), rows[0]);
-        frame.render_widget(
-            Paragraph::new(Line::styled(
-                truncate_width(
-                    "j/k move · ⏎ open · Space Quick Look · o browser · 1-9 jump · Esc close",
-                    rows[2].width as usize,
-                ),
-                Style::default().fg(theme::DIM),
-            )),
-            rows[2],
-        );
-    } else {
-        frame.render_widget(Paragraph::new(lines), inner);
+    let divider = "─".repeat(rows[1].width as usize);
+    frame.render_widget(
+        Paragraph::new(Line::styled(divider, Style::default().fg(theme::BORDER))),
+        rows[1],
+    );
+
+    let preview_area = rows[2];
+    if preview_area.height > 0 && preview_area.width > 0 {
+        let cache_key = attachment_cache_key(&task.key, &attachments[selected]);
+        match state.attachment_preview_cache.get_mut(&cache_key) {
+            Some(Ok(protocol)) => {
+                let image_widget = StatefulImage::default();
+                frame.render_stateful_widget(image_widget, preview_area, protocol);
+            }
+            Some(Err(err)) => {
+                let y = preview_area.y + preview_area.height.saturating_sub(2) / 2;
+                let msg_area = Rect {
+                    x: preview_area.x,
+                    y,
+                    width: preview_area.width,
+                    height: preview_area.height.saturating_sub(y - preview_area.y).min(2),
+                };
+                frame.render_widget(
+                    Paragraph::new(vec![
+                        Line::styled(
+                            truncate_width(err, preview_area.width as usize),
+                            Style::default().fg(theme::MUTED),
+                        ),
+                        Line::styled(
+                            "Press ⏎ to open or Space for Quick Look",
+                            Style::default().fg(theme::DIM),
+                        ),
+                    ])
+                    .centered(),
+                    msg_area,
+                );
+            }
+            None => {
+                let y = preview_area.y + preview_area.height / 2;
+                let line_area = Rect {
+                    x: preview_area.x,
+                    y,
+                    width: preview_area.width,
+                    height: 1,
+                };
+                frame.render_widget(
+                    Paragraph::new(Line::styled(
+                        "Loading preview…",
+                        Style::default().fg(theme::MUTED),
+                    ))
+                    .centered(),
+                    line_area,
+                );
+            }
+        }
     }
+
+    frame.render_widget(
+        Paragraph::new(Line::styled(
+            truncate_width(
+                "j/k move · ⏎ open · Space Quick Look · o browser · 1-9 jump · Esc close",
+                rows[3].width as usize,
+            ),
+            Style::default().fg(theme::DIM),
+        )),
+        rows[3],
+    );
 }
 
 fn render_header(frame: &mut Frame, area: Rect, state: &AppState) {
@@ -739,6 +831,96 @@ where
     });
 }
 
+fn attachment_cache_key(ticket_key: &str, attachment: &TicketAttachment) -> String {
+    format!("{ticket_key}:{}", attachment.id)
+}
+
+fn load_attachment_image(
+    config: &HubConfig,
+    ticket_key: &str,
+    attachment: &TicketAttachment,
+) -> Result<image::DynamicImage, String> {
+    ensure_attachment_preview_image(config, ticket_key, attachment)
+        .and_then(|path| image::open(&path).map_err(|e| format!("Failed to decode image: {e}")))
+}
+
+fn request_attachment_preview(
+    state: &mut AppState,
+    config: &HubConfig,
+    tx: &mpsc::Sender<AppEvent>,
+    ticket_key: &str,
+    attachment: &TicketAttachment,
+) {
+    let cache_key = attachment_cache_key(ticket_key, attachment);
+    if state.attachment_preview_cache.contains_key(&cache_key)
+        || state.attachment_preview_inflight.contains(&cache_key)
+    {
+        return;
+    }
+
+    state.attachment_preview_inflight.insert(cache_key.clone());
+
+    let cfg = config.clone();
+    let tkey = ticket_key.to_string();
+    let att = attachment.clone();
+    let tx_clone = tx.clone();
+    thread::spawn(move || {
+        let result = load_attachment_image(&cfg, &tkey, &att);
+        let _ = tx_clone.send(AppEvent::AttachmentPreviewLoaded { cache_key, result });
+    });
+}
+
+fn prefetch_attachment_previews(
+    state: &mut AppState,
+    config: &HubConfig,
+    tx: &mpsc::Sender<AppEvent>,
+    ticket_key: &str,
+    attachments: &[TicketAttachment],
+    selected_idx: usize,
+) {
+    if let Some(selected) = attachments.get(selected_idx) {
+        request_attachment_preview(state, config, tx, ticket_key, selected);
+    }
+
+    let mut queue: Vec<(String, TicketAttachment)> = Vec::new();
+    for (idx, att) in attachments.iter().enumerate() {
+        if idx == selected_idx {
+            continue;
+        }
+        let cache_key = attachment_cache_key(ticket_key, att);
+        if state.attachment_preview_cache.contains_key(&cache_key)
+            || state.attachment_preview_inflight.contains(&cache_key)
+        {
+            continue;
+        }
+        state.attachment_preview_inflight.insert(cache_key.clone());
+        queue.push((cache_key, att.clone()));
+    }
+
+    if queue.is_empty() {
+        return;
+    }
+
+    let cfg = config.clone();
+    let tkey = ticket_key.to_string();
+    let tx_clone = tx.clone();
+    thread::spawn(move || {
+        for (cache_key, att) in queue {
+            let result = load_attachment_image(&cfg, &tkey, &att);
+            if tx_clone
+                .send(AppEvent::AttachmentPreviewLoaded { cache_key, result })
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+}
+
+fn close_attachment_picker(state: &mut AppState) {
+    state.attachment_picker_open = false;
+}
+
 fn reload_from_db(db: &Connection, config: &HubConfig, state: &mut AppState) {
     state.now_ms_val = now_ms();
     if let Ok(next) = build_snapshot(db, config) {
@@ -776,21 +958,33 @@ fn handle_key_event(
             .map(|t| t.attachments.as_slice())
             .unwrap_or(&[]);
         if attachments.is_empty() {
-            state.attachment_picker_open = false;
+            close_attachment_picker(state);
             return;
         }
         let max_idx = attachments.len().saturating_sub(1);
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('a') => {
-                state.attachment_picker_open = false;
+                close_attachment_picker(state);
             }
             KeyCode::Char('j') | KeyCode::Down => {
                 state.attachment_picker_index =
                     (state.attachment_picker_index + 1).min(max_idx);
+                if let (Some(task), Some(att)) = (
+                    selected_task.as_ref(),
+                    attachments.get(state.attachment_picker_index),
+                ) {
+                    request_attachment_preview(state, config, tx, &task.key, att);
+                }
             }
             KeyCode::Char('k') | KeyCode::Up => {
                 state.attachment_picker_index =
                     state.attachment_picker_index.saturating_sub(1);
+                if let (Some(task), Some(att)) = (
+                    selected_task.as_ref(),
+                    attachments.get(state.attachment_picker_index),
+                ) {
+                    request_attachment_preview(state, config, tx, &task.key, att);
+                }
             }
             KeyCode::Enter => {
                 if let (Some(task), Some(att)) = (
@@ -837,13 +1031,7 @@ fn handle_key_event(
                 let idx = (c as usize) - ('1' as usize);
                 if let (Some(task), Some(att)) = (selected_task.as_ref(), attachments.get(idx)) {
                     state.attachment_picker_index = idx;
-                    let cfg = config.clone();
-                    let tkey = task.key.clone();
-                    let att = att.clone();
-                    state.show_toast(format!("Opening {}…", att.filename), false);
-                    spawn_task_action(tx, false, move || {
-                        open_attachment(&cfg, &tkey, &att, AttachmentOpenMode::DefaultApp)
-                    });
+                    request_attachment_preview(state, config, tx, &task.key, att);
                 }
             }
             _ => {}
@@ -986,26 +1174,18 @@ fn handle_key_event(
         KeyCode::Char('a') if !ctrl => {
             let list = state.filtered_tasks();
             if let Some((_, task)) = state.selected_task_in(&list) {
+                let task_key = task.key.clone();
                 let attachments = task
                     .ticket
                     .as_ref()
-                    .map(|t| t.attachments.as_slice())
-                    .unwrap_or(&[]);
-                match attachments.len() {
-                    0 => state.show_toast(format!("No attachments for {}", task.key), false),
-                    1 => {
-                        let cfg = config.clone();
-                        let tkey = task.key.clone();
-                        let att = attachments[0].clone();
-                        state.show_toast(format!("Opening {}…", att.filename), false);
-                        spawn_task_action(tx, false, move || {
-                            open_attachment(&cfg, &tkey, &att, AttachmentOpenMode::DefaultApp)
-                        });
-                    }
-                    _ => {
-                        state.attachment_picker_open = true;
-                        state.attachment_picker_index = 0;
-                    }
+                    .map(|t| t.attachments.clone())
+                    .unwrap_or_default();
+                if !attachments.is_empty() {
+                    state.attachment_picker_open = true;
+                    state.attachment_picker_index = 0;
+                    prefetch_attachment_previews(state, config, tx, &task_key, &attachments, 0);
+                } else {
+                    state.show_toast(format!("No attachments for {task_key}"), false);
                 }
             }
         }
@@ -1133,6 +1313,9 @@ pub fn run_tui(db: &Connection, config: &HubConfig) -> Result<(), String> {
     let initial = build_snapshot(db, config)?;
     let mut state = AppState::new(initial);
     let mut guard = TerminalGuard::init().map_err(|e| format!("Failed to init terminal: {e}"))?;
+    if let Ok(picker) = Picker::from_query_stdio() {
+        state.image_picker = picker;
+    }
 
     let (tx, rx) = mpsc::channel::<AppEvent>();
 
@@ -1187,6 +1370,11 @@ pub fn run_tui(db: &Connection, config: &HubConfig) -> Result<(), String> {
                         spawn_sync(config, &tx, &mut state, false);
                     }
                 }
+                AppEvent::AttachmentPreviewLoaded { cache_key, result } => {
+                    state.attachment_preview_inflight.remove(&cache_key);
+                    let entry = result.map(|img| state.image_picker.new_resize_protocol(img));
+                    state.attachment_preview_cache.insert(cache_key, entry);
+                }
             }
         }
 
@@ -1200,7 +1388,14 @@ pub fn run_tui(db: &Connection, config: &HubConfig) -> Result<(), String> {
             last_sync_tick = Instant::now();
         }
 
-        if event::poll(Duration::from_millis(100)).map_err(|e| format!("Event poll failed: {e}"))? {
+        let poll_timeout = if state.attachment_picker_open
+            && !state.attachment_preview_inflight.is_empty()
+        {
+            Duration::from_millis(16)
+        } else {
+            Duration::from_millis(100)
+        };
+        if event::poll(poll_timeout).map_err(|e| format!("Event poll failed: {e}"))? {
             match event::read().map_err(|e| format!("Event read failed: {e}"))? {
                 Event::Key(key) => handle_key_event(key, &mut state, db, config, &tx),
                 Event::Mouse(mouse) => handle_mouse_event(mouse, &mut state, config, &tx),
@@ -1492,6 +1687,9 @@ mod tests {
                 );
             }
             AppEvent::SyncDone { .. } => panic!("unexpected SyncDone event"),
+            AppEvent::AttachmentPreviewLoaded { .. } => {
+                panic!("unexpected AttachmentPreviewLoaded event")
+            }
         }
 
         send(KeyCode::Esc, KeyModifiers::NONE, &mut state);
@@ -1684,6 +1882,17 @@ mod tests {
         }
         assert!(rendered.contains("before.png"));
         assert!(rendered.contains("repro.mp4"));
+        assert!(rendered.contains("halfblocks"));
+
+        // Verify Ready image preview renders without panicking and switches instantly from cache.
+        let img = image::DynamicImage::new_rgba8(16, 16);
+        state.attachment_preview_cache.insert(
+            "ZBX-28001:2".to_string(),
+            Ok(state.image_picker.new_resize_protocol(img)),
+        );
+        terminal
+            .draw(|f| render(f, &mut state))
+            .expect("render with ready image preview should succeed");
 
         handle_key_event(
             KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
