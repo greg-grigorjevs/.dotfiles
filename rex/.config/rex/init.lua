@@ -633,7 +633,7 @@ rex.action {
     local res, err = rex.exec({
       "/bin/sh",
       "-c",
-      'find "$HOME/dev/work" "$HOME/dev" "$HOME/work" "$HOME/work/zbx/branches" "$HOME/work/zbx" "$HOME/work/zbx/branches/feature" "$HOME" "$HOME/dev/personal" "$HOME/dev/projects" "$HOME/.dotfiles/nvim/.config" -mindepth 1 -maxdepth 1 -type d -exec stat -f "%B %N" {} + 2>/dev/null | sort -rn | cut -d " " -f 2-',
+      'find "$HOME/dev/work" "$HOME/dev" "$HOME/work" "$HOME/work/zbx/branches" "$HOME/work/zbx" "$HOME/work/zbx/branches/feature" "$HOME" "$HOME/dev/personal" "$HOME/dev/projects" "$HOME/.dotfiles" "$HOME/.dotfiles/nvim/.config" -mindepth 1 -maxdepth 1 -type d ! -name .git -exec stat -f "%B %N" {} + 2>/dev/null | sort -rn | cut -d " " -f 2-',
     })
     if not res then error(err, 0) end
 
