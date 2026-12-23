@@ -166,6 +166,16 @@ function M.touch(session_id, alive_set)
   return next_order
 end
 
+function M.previous(current_session_id, alive_set)
+  local order = M.read()
+  for _, id in ipairs(order) do
+    if id ~= current_session_id and (alive_set == nil or alive_set[id]) then
+      return id
+    end
+  end
+  return nil
+end
+
 function M.remove(session_id)
   local order = M.read()
   if type(session_id) ~= "string" or session_id == "" then

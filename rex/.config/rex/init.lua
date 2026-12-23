@@ -512,6 +512,39 @@ rex.action {
 
 rex.bind("ctrl+\\", "toggle_scratch")
 
+local function switch_to_last_session(current_session_id)
+  local listed = rex.call("session.list")
+  local alive = nil
+  if listed and listed.sessions then
+    alive = {}
+    for _, s in ipairs(listed.sessions) do
+      alive[s.session_id] = true
+    end
+  end
+
+  local target_id = session_mru.previous(current_session_id, alive)
+  if target_id then
+    if current_session_id and (alive == nil or alive[current_session_id]) then
+      session_mru.touch(current_session_id, alive)
+    end
+    session_mru.touch(target_id, alive)
+    rex.client.queue("session.select", { session_id = target_id })
+    return
+  end
+
+  local res = rex.call("focus_history.reverse", { not_session_id = current_session_id })
+  if res and res.reversed and res.session_id then
+    if current_session_id and (alive == nil or alive[current_session_id]) then
+      session_mru.touch(current_session_id, alive)
+    end
+    session_mru.touch(res.session_id, alive)
+    rex.client.queue("session.select", {
+      session_id = res.session_id,
+      window_id = res.window_id,
+    })
+  end
+end
+
 rex.action {
   name  = "toggle_zbx_hub",
   title = "Toggle zbx-hub",
@@ -528,14 +561,7 @@ rex.action {
 
     local mode = (args and args.mode) or "toggle"
     if hub_id and mode ~= "focus" and ctx.session_id == hub_id then
-      local res = rex.call("focus_history.reverse", { not_session_id = ctx.session_id })
-      if res and res.reversed and res.session_id then
-        session_mru.touch(res.session_id)
-        rex.client.queue("session.select", {
-          session_id = res.session_id,
-          window_id = res.window_id,
-        })
-      end
+      switch_to_last_session(ctx.session_id)
       return
     end
 
@@ -571,17 +597,7 @@ rex.action {
   name  = "last_session",
   title = "Switch to Last Session",
   run   = function(ctx, args)
-    local res = rex.call("focus_history.reverse", { not_session_id = ctx.session_id })
-    if res and res.reversed and res.session_id then
-      if ctx.session_id then
-        session_mru.touch(ctx.session_id)
-      end
-      session_mru.touch(res.session_id)
-      rex.client.queue("session.select", {
-        session_id = res.session_id,
-        window_id = res.window_id,
-      })
-    end
+    switch_to_last_session(ctx.session_id)
   end,
 }
 
