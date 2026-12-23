@@ -1,7 +1,7 @@
 -- Rex configuration migrated from tmux, Herdr, zellij, and kitty.
 
 -- Shared helper action for zellij bindings that run an action then return to normal mode.
-rex.action{
+rex.action {
   name  = "then_normal",
   title = "Run an action and return to normal mode",
   args  = { action = "string", args = "object?" },
@@ -120,7 +120,7 @@ bind_modes(all_except_locked, "alt+o", "client.tab.move", { direction = "forward
 bind_modes({ "", "pane", "tab", "resize", "scroll", "session", "tmux" }, "ctrl+h", "client.mode.enter", { name = "move" })
 
 -- shared_except "locked" "session"
-bind_modes({ "", "pane", "tab", "resize", "move", "scroll", "tmux" }, "ctrl+o", "client.mode.enter", { name = "session" })
+-- bind_modes({ "", "pane", "tab", "resize", "move", "scroll", "tmux" }, "ctrl+o", "client.mode.enter", { name = "session" })
 
 -- shared_except "locked" "scroll" (alt+left/alt+right skipped at top-level; kitty won)
 local shared_nav_modes = { "pane", "tab", "resize", "move", "session", "tmux" }
@@ -274,6 +274,7 @@ rex.bind("cmd+right", "pane.send_key", { key = "end" })
 -- =============================================================================
 -- Custom commands (migrated from Herdr)
 -- =============================================================================
+local git_info = require("git_info")
 local VIM_NAMES = { nvim = true, vim = true, view = true, nvimdiff = true, vimdiff = true }
 local STATUS_PRIORITY = { blocked = 5, error = 4, working = 3, done = 2, idle = 1 }
 local session_mru = require("session_mru")
@@ -348,7 +349,7 @@ local function block_cwd(block_id)
   return (proc and proc.home) or home
 end
 
-rex.action{
+rex.action {
   name  = "focus_app",
   title = "Focus or Open App",
   args  = { app = "string" },
@@ -356,7 +357,7 @@ rex.action{
     local targets = { [args.app] = true }
     if args.app == "nvim" then targets.nvimdiff = true end
 
-    local view = rex.session.view{}
+    local view = rex.session.view {}
     if not view then return end
 
     local ordered_windows = {}
@@ -384,7 +385,7 @@ rex.action{
                 end
               end
               if matched then
-                local _, ferr = rex.session.focus_block{ block_id = blk.block_id }
+                local _, ferr = rex.session.focus_block { block_id = blk.block_id }
                 if ferr ~= nil then error(ferr, 0) end
                 return
               end
@@ -395,9 +396,9 @@ rex.action{
     end
 
     local cwd = block_cwd(ctx.block_id)
-    local _, werr = rex.session.new_window{
+    local _, werr = rex.session.new_window {
       focus = true,
-      layout = rex.layout.block{
+      layout = rex.layout.block {
         flavor = "com.superlogical.terminal.shell",
         options = {
           cwd = cwd,
@@ -413,7 +414,7 @@ rex.bind("ctrl+alt+v", "focus_app", { app = "nvim" })
 rex.bind("ctrl+alt+o", "focus_app", { app = "opencode" })
 rex.bind("ctrl+alt+l", "focus_app", { app = "lazygit" })
 
-rex.action{
+rex.action {
   name  = "navigate",
   title = "Navigate Pane (Neovim/Rex)",
   args  = { direction = "string" },
@@ -431,11 +432,11 @@ rex.bind("ctrl+down", "navigate", { direction = "down" })
 rex.bind("ctrl+up", "navigate", { direction = "up" })
 rex.bind("ctrl+right", "navigate", { direction = "right" })
 
-rex.action{
+rex.action {
   name  = "toggle_scratch",
   title = "Toggle Scratch Terminal",
   run   = function(ctx, args)
-    local view = rex.session.view{}
+    local view = rex.session.view {}
     if not view or not view.active_window_id then return end
 
     local win
@@ -462,7 +463,7 @@ rex.action{
 
     if scratch_layer then
       if scratch_layer.state == "minimized" then
-        local _, serr = rex.session.set_layer_state{
+        local _, serr = rex.session.set_layer_state {
           layer_id = scratch_layer.layer_id,
           state = "normal",
           focus = true,
@@ -477,13 +478,13 @@ rex.action{
           end
         end
         if focused_in_scratch then
-          local _, serr = rex.session.set_layer_state{
+          local _, serr = rex.session.set_layer_state {
             layer_id = scratch_layer.layer_id,
             state = "minimized",
           }
           if serr ~= nil then error(serr, 0) end
         else
-          local _, serr = rex.session.set_layer_state{
+          local _, serr = rex.session.set_layer_state {
             layer_id = scratch_layer.layer_id,
             state = "normal",
             focus = true,
@@ -495,11 +496,11 @@ rex.action{
     end
 
     local cwd = block_cwd(ctx.block_id)
-    local _, lerr = rex.session.new_layer{
+    local _, lerr = rex.session.new_layer {
       window_id = win.window_id,
       bounds = { 0.1, 0.1, 0.8, 0.8 },
       focus = true,
-      layout = rex.layout.block{
+      layout = rex.layout.block {
         flavor = "com.superlogical.terminal.shell",
         label = "scratch",
         options = { cwd = cwd },
@@ -511,7 +512,62 @@ rex.action{
 
 rex.bind("ctrl+\\", "toggle_scratch")
 
-rex.action{
+rex.action {
+  name  = "toggle_zbx_hub",
+  title = "Toggle zbx-hub",
+  args  = { mode = "string?" },
+  run   = function(ctx, args)
+    local listed = rex.call("session.list")
+    local hub_id = nil
+    for _, s in ipairs((listed and listed.sessions) or {}) do
+      if git_info.strip_label_suffix(s.label or "") == "zbx-hub" then
+        hub_id = s.session_id
+        break
+      end
+    end
+
+    local mode = (args and args.mode) or "toggle"
+    if hub_id and mode ~= "focus" and ctx.session_id == hub_id then
+      local res = rex.call("focus_history.reverse", { not_session_id = ctx.session_id })
+      if res and res.reversed and res.session_id then
+        session_mru.touch(res.session_id)
+        rex.client.queue("session.select", {
+          session_id = res.session_id,
+          window_id = res.window_id,
+        })
+      end
+      return
+    end
+
+    if not hub_id then
+      local created, cerr = rex.call("session.create", {
+        label = "zbx-hub",
+        initial_windows = {
+          {
+            layout = rex.layout.block {
+              flavor = "com.superlogical.terminal.shell",
+              label = "zbx-hub",
+              options = {
+                cwd = os.getenv("HOME"),
+                env = { REX_START_APP = "zbx-hub" },
+              },
+            },
+          },
+        },
+      })
+      if cerr ~= nil then error(cerr, 0) end
+      hub_id = created.session_id
+    end
+
+    if ctx.session_id then
+      session_mru.touch(ctx.session_id)
+    end
+    session_mru.touch(hub_id)
+    rex.client.queue("session.select", { session_id = hub_id })
+  end,
+}
+
+rex.action {
   name  = "last_session",
   title = "Switch to Last Session",
   run   = function(ctx, args)
@@ -531,7 +587,7 @@ rex.action{
 
 rex.bind("ctrl+a>ctrl+l", "last_session")
 
-rex.action{
+rex.action {
   name  = "restart_nvim",
   title = "Restart Neovim",
   run   = function(ctx, args)
@@ -570,7 +626,7 @@ rex.action{
 
 rex.bind("ctrl+a>ctrl+r", "restart_nvim")
 
-rex.action{
+rex.action {
   name  = "sessionizer",
   title = "Sessionizer…",
   run   = function(ctx, args)
@@ -602,7 +658,7 @@ rex.action{
       end
     end
 
-    local dir = rex.ui.pick{
+    local dir = rex.ui.pick {
       title = "Sessionizer",
       placeholder = "Filter directories…",
       items = items,
@@ -614,7 +670,7 @@ rex.action{
       label = label,
       initial_windows = {
         {
-          layout = rex.layout.block{
+          layout = rex.layout.block {
             flavor = "com.superlogical.terminal.shell",
             options = { cwd = dir },
           },
@@ -632,7 +688,7 @@ rex.action{
 
 rex.bind("ctrl+a>f", "sessionizer")
 
-rex.action{
+rex.action {
   name  = "session_picker",
   title = "Switch Session…",
   run   = function(ctx, args)
@@ -651,14 +707,17 @@ rex.action{
     end
     listed.sessions = session_mru.sort_sessions(listed.sessions, order)
 
-    local items = {}
+    local host_id = git_info.local_host_id()
+    local entries = {}
+    local cwds = {}
+
     for _, s in ipairs(listed.sessions) do
       local prefix = (s.session_id == ctx.session_id) and "* " or ""
       local label = (s.label ~= nil and s.label ~= "") and s.label or "(unnamed)"
-      local title = prefix .. label
 
       local detail = nil
-      local v = rex.session.view{ session_id = s.session_id }
+      local cwd = nil
+      local v = rex.session.view { session_id = s.session_id }
       if v then
         local tabs = #(v.windows or {})
         local panes = 0
@@ -692,17 +751,40 @@ rex.action{
         if best_status then
           detail = detail .. " · " .. best_status
         end
+
+        local primary = git_info.session_primary_block(v)
+        if primary and (not host_id or primary.host_id == host_id) then
+          cwd = git_info.block_cwd(s.session_id, primary.block_id)
+          if cwd then
+            table.insert(cwds, cwd)
+          end
+        end
       end
 
-      table.insert(items, {
+      table.insert(entries, {
         id = s.session_id,
-        title = title,
+        title = prefix .. git_info.strip_label_suffix(label),
         detail = detail,
+        cwd = cwd,
+      })
+    end
+
+    local git_by_cwd = git_info.read_cache()
+    if not git_by_cwd then
+      git_by_cwd = git_info.fetch_many(cwds, 0.25)
+    end
+    local items = {}
+    for _, e in ipairs(entries) do
+      table.insert(items, {
+        id = e.id,
+        title = e.title,
+        subtitle = e.cwd and git_info.format_picker_subtitle(git_by_cwd[e.cwd]) or nil,
+        detail = e.detail,
         icon = "terminal",
       })
     end
 
-    local chosen = rex.ui.pick{
+    local chosen = rex.ui.pick {
       title = "Switch Session",
       placeholder = "Filter sessions…",
       items = items,

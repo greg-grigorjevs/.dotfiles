@@ -34,15 +34,17 @@ alias reload="source ~/.zshrc"
 alias tmuxconf="nvim ~/.tmux.conf"
 alias c="clear"
 alias v="nvim"
+alias ag="agy"
 alias lg="lazygit"
 alias zl="zlib search"
+alias zh="zbx-hub"
 alias op="opencode"
 alias pa="php artisan"
 alias pat="php artisan test"
 alias patf="php artisan test --filter"
 alias dotfiles="cd ~/.dotfiles && nvim . -c 'lua require(\"fff\").find_files()'"
 alias copyhistory="fc -ln 0 | fzf --tac --no-sort | tr -d \\\n | pbcopy"
-alias kanataon="tmux new-session -ds kanata 'sudo /opt/homebrew/bin/kanata --cfg ~/.dotfiles/kmonad/kanata.kbd'"
+alias kanataon="tmux new-session -ds kanata 'sudo ~/.nix-profile/bin/kanata --cfg ~/.dotfiles/kmonad/kanata.kbd'"
 alias kanataoff="tmux kill-session -t kanata"
 # alias kanataon="sudo launchctl start org.nixos.kanata"
 # alias kanataoff="sudo launchctl stop org.nixos.kanata"
@@ -322,8 +324,41 @@ case ${REX_START_APP:-${HERDR_START_APP:-}} in
   nvim) unset REX_START_APP HERDR_START_APP; nvim ;;
   opencode) unset REX_START_APP HERDR_START_APP; opencode ;;
   lazygit) unset REX_START_APP HERDR_START_APP; lazygit ;;
+  zbx-hub) unset REX_START_APP HERDR_START_APP; "$HOME/.dotfiles/bin/zbx-hub" ;;
 esac
 
 
 # Added by Antigravity CLI installer
 export PATH="/Users/grigorijs.grigorjevs/.local/bin:$PATH"
+
+ldiff() {
+      local branch ver base merge_base
+      branch=$(git branch --show-current) || return
+      ver="${branch##*-}"
+
+      # Fast path: ZBX-XXXXX-7.0 / feature/ZBX-XXXXX-7.4 -> origin/release/<ver>
+      if [[ -n $ver ]] && git rev-parse --verify --quiet "origin/release/$ver" >/dev/null; then
+        base="origin/release/$ver"
+      else
+        # Fallback (e.g. -7.5 -> origin/master, custom branch names, or other repos):
+        # pick the base branch with the fewest commits ahead of it
+        local ref count best_count=999999999
+        for ref in ${(f)"$(git for-each-ref --format='%(refname:short)' \
+          refs/remotes/origin/HEAD refs/remotes/origin/master refs/remotes/origin/main 'refs/remotes/origin/release/*')"}; do
+          count=$(git rev-list --count "$ref..HEAD" 2>/dev/null) || continue
+          if (( count < best_count )); then
+            best_count=$count
+            base=$ref
+          fi
+        done
+      fi
+
+      if [[ -z $base ]]; then
+        echo "Could not determine base branch" >&2
+        return 1
+      fi
+
+      merge_base=$(git merge-base "$base" HEAD) || return
+      echo "Base: $base (${merge_base:0:10}..HEAD)"
+      lumen diff "$@" "$merge_base..HEAD"
+}
