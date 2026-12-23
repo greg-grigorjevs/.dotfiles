@@ -1,4 +1,5 @@
 pub mod format;
+pub mod markdown;
 pub mod task_detail;
 pub mod task_list;
 pub mod theme;
@@ -17,13 +18,14 @@ use crossterm::execute;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, ListState, Padding, Paragraph};
+use ratatui::widgets::{Block, BorderType, Borders, Clear, ListState, Padding, Paragraph};
 use ratatui::Frame;
 use rusqlite::Connection;
 use unicode_width::UnicodeWidthStr;
 
 use crate::actions::{
-    close_task_session, focus_task_workspace, open_external_url, open_lazygit_for_task,
+    close_task_session, focus_task_workspace, open_attachment, open_external_url,
+    open_lazygit_for_task, AttachmentOpenMode,
 };
 use crate::config::HubConfig;
 use crate::db::{mark_task_read, open_db};
@@ -114,6 +116,9 @@ pub struct AppState {
     pub list_inner: Rect,
     pub detail_content_area: Rect,
     pub tab_rects: [(DetailTab, Rect); 3],
+    pub attachment_rects: Vec<(usize, Rect)>,
+    pub attachment_picker_open: bool,
+    pub attachment_picker_index: usize,
     pub should_quit: bool,
 }
 
@@ -141,6 +146,9 @@ impl AppState {
                 (DetailTab::Code, Rect::default()),
                 (DetailTab::Sessions, Rect::default()),
             ],
+            attachment_rects: Vec::new(),
+            attachment_picker_open: false,
+            attachment_picker_index: 0,
             should_quit: false,
         }
     }
@@ -328,12 +336,149 @@ pub fn render(frame: &mut Frame, state: &mut AppState) {
     );
     state.detail_content_area = detail_res.content_area;
     state.tab_rects = detail_res.tab_rects;
+    state.attachment_rects = detail_res.attachment_rects;
     state.detail_max_scroll = detail_res.max_scroll;
     if state.detail_scroll > state.detail_max_scroll {
         state.detail_scroll = state.detail_max_scroll;
     }
 
     render_footer(frame, footer_area, state);
+
+    if state.attachment_picker_open {
+        render_attachment_picker(frame, area, selected_task_ref, state);
+    }
+}
+
+fn render_attachment_picker(
+    frame: &mut Frame,
+    area: Rect,
+    task: Option<&TaskRecord>,
+    state: &AppState,
+) {
+    let Some(task) = task else {
+        return;
+    };
+    let attachments = task
+        .ticket
+        .as_ref()
+        .map(|t| t.attachments.as_slice())
+        .unwrap_or(&[]);
+    if attachments.is_empty() {
+        return;
+    }
+
+    let modal_w = area.width.saturating_sub(8).clamp(40, 86);
+    let desired_h = (attachments.len() as u16).saturating_add(5);
+    let modal_h = desired_h.min(area.height.saturating_sub(4)).max(7);
+    let x = area.x + (area.width.saturating_sub(modal_w)) / 2;
+    let y = area.y + (area.height.saturating_sub(modal_h)) / 2;
+    let modal_area = Rect {
+        x,
+        y,
+        width: modal_w,
+        height: modal_h,
+    };
+
+    frame.render_widget(Clear, modal_area);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(theme::FOCUS_BORDER))
+        .style(Style::default().bg(theme::PANEL_BG))
+        .padding(Padding::horizontal(1))
+        .title(Span::styled(
+            format!(" {} Attachments ({}) ", task.key, attachments.len()),
+            Style::default()
+                .fg(theme::ACCENT)
+                .add_modifier(Modifier::BOLD),
+        ));
+    let inner = block.inner(modal_area);
+    frame.render_widget(block, modal_area);
+
+    let list_height = inner.height.saturating_sub(2) as usize;
+    let selected = state
+        .attachment_picker_index
+        .min(attachments.len().saturating_sub(1));
+    let start = if list_height > 0 && selected >= list_height {
+        selected - list_height + 1
+    } else {
+        0
+    };
+
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    for (idx, att) in attachments
+        .iter()
+        .enumerate()
+        .skip(start)
+        .take(list_height.max(1))
+    {
+        let is_sel = idx == selected;
+        let bg = if is_sel {
+            theme::SELECTED_BG
+        } else {
+            theme::PANEL_BG
+        };
+        let kind_color = match att.kind_label() {
+            "IMG" => theme::GREEN,
+            "VID" | "AUD" => theme::ORANGE,
+            "PDF" => theme::RED,
+            _ => theme::CYAN,
+        };
+        let prefix = if is_sel { "▸ " } else { "  " };
+        lines.push(Line::from(vec![
+            Span::styled(
+                format!("{prefix}[{}] ", idx + 1),
+                Style::default().fg(if is_sel { theme::ACCENT } else { theme::DIM }).bg(bg),
+            ),
+            Span::styled(
+                format!("[{:<4}] ", att.kind_label()),
+                Style::default()
+                    .fg(kind_color)
+                    .bg(bg)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                att.filename.clone(),
+                Style::default()
+                    .fg(theme::TEXT)
+                    .bg(bg)
+                    .add_modifier(if is_sel {
+                        Modifier::BOLD
+                    } else {
+                        Modifier::empty()
+                    }),
+            ),
+            Span::styled(
+                format!(
+                    "  {} · {} · {}",
+                    att.format_size(),
+                    att.author,
+                    format_relative_time(Some(att.created_ms), state.now_ms_val)
+                ),
+                Style::default().fg(theme::MUTED).bg(bg),
+            ),
+        ]));
+    }
+
+    if inner.height >= 2 {
+        let rows = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Min(0), Constraint::Length(1), Constraint::Length(1)])
+            .split(inner);
+        frame.render_widget(Paragraph::new(lines), rows[0]);
+        frame.render_widget(
+            Paragraph::new(Line::styled(
+                truncate_width(
+                    "j/k move · ⏎ open · Space Quick Look · o browser · 1-9 jump · Esc close",
+                    rows[2].width as usize,
+                ),
+                Style::default().fg(theme::DIM),
+            )),
+            rows[2],
+        );
+    } else {
+        frame.render_widget(Paragraph::new(lines), inner);
+    }
 }
 
 fn render_header(frame: &mut Frame, area: Rect, state: &AppState) {
@@ -505,10 +650,12 @@ fn render_footer(frame: &mut Frame, area: Rect, state: &AppState) {
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    let hint = if state.search_focused {
+    let hint = if state.attachment_picker_open {
+        "j/k move · ⏎ open · Space Quick Look · o browser · 1-9 jump · Esc close"
+    } else if state.search_focused {
         "type to filter · ↑/↓ move · Tab/S-Tab tabs · Ctrl+d scroll · Ctrl+u clear · ⏎ open · Esc done"
     } else {
-        "j/k move · / search · f filter · 1-3 tabs · ⏎ open · v ver · l lazygit · o jira · p pr · m read · x close · r sync · q quit"
+        "j/k move · / search · f filter · 1-3 tabs · a media · ⏎ open · v ver · l lazygit · o jira · p pr · m read · x close · r sync · q quit"
     };
     let inner_w = inner.width as usize;
 
@@ -617,6 +764,90 @@ fn handle_key_event(
 
     if ctrl && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('C')) {
         state.should_quit = true;
+        return;
+    }
+
+    if state.attachment_picker_open {
+        let list = state.filtered_tasks();
+        let selected_task = state.selected_task_in(&list).map(|(_, t)| t.clone());
+        let attachments = selected_task
+            .as_ref()
+            .and_then(|t| t.ticket.as_ref())
+            .map(|t| t.attachments.as_slice())
+            .unwrap_or(&[]);
+        if attachments.is_empty() {
+            state.attachment_picker_open = false;
+            return;
+        }
+        let max_idx = attachments.len().saturating_sub(1);
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('a') => {
+                state.attachment_picker_open = false;
+            }
+            KeyCode::Char('j') | KeyCode::Down => {
+                state.attachment_picker_index =
+                    (state.attachment_picker_index + 1).min(max_idx);
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                state.attachment_picker_index =
+                    state.attachment_picker_index.saturating_sub(1);
+            }
+            KeyCode::Enter => {
+                if let (Some(task), Some(att)) = (
+                    selected_task.as_ref(),
+                    attachments.get(state.attachment_picker_index.min(max_idx)),
+                ) {
+                    let cfg = config.clone();
+                    let tkey = task.key.clone();
+                    let att = att.clone();
+                    state.show_toast(format!("Opening {}…", att.filename), false);
+                    spawn_task_action(tx, false, move || {
+                        open_attachment(&cfg, &tkey, &att, AttachmentOpenMode::DefaultApp)
+                    });
+                }
+            }
+            KeyCode::Char(' ') => {
+                if let (Some(task), Some(att)) = (
+                    selected_task.as_ref(),
+                    attachments.get(state.attachment_picker_index.min(max_idx)),
+                ) {
+                    let cfg = config.clone();
+                    let tkey = task.key.clone();
+                    let att = att.clone();
+                    state.show_toast(format!("Loading {}…", att.filename), false);
+                    spawn_task_action(tx, false, move || {
+                        open_attachment(&cfg, &tkey, &att, AttachmentOpenMode::QuickLook)
+                    });
+                }
+            }
+            KeyCode::Char('o') => {
+                if let (Some(task), Some(att)) = (
+                    selected_task.as_ref(),
+                    attachments.get(state.attachment_picker_index.min(max_idx)),
+                ) {
+                    let cfg = config.clone();
+                    let tkey = task.key.clone();
+                    let att = att.clone();
+                    spawn_task_action(tx, false, move || {
+                        open_attachment(&cfg, &tkey, &att, AttachmentOpenMode::Browser)
+                    });
+                }
+            }
+            KeyCode::Char(c @ '1'..='9') => {
+                let idx = (c as usize) - ('1' as usize);
+                if let (Some(task), Some(att)) = (selected_task.as_ref(), attachments.get(idx)) {
+                    state.attachment_picker_index = idx;
+                    let cfg = config.clone();
+                    let tkey = task.key.clone();
+                    let att = att.clone();
+                    state.show_toast(format!("Opening {}…", att.filename), false);
+                    spawn_task_action(tx, false, move || {
+                        open_attachment(&cfg, &tkey, &att, AttachmentOpenMode::DefaultApp)
+                    });
+                }
+            }
+            _ => {}
+        }
         return;
     }
 
@@ -752,6 +983,32 @@ fn handle_key_event(
                 });
             }
         }
+        KeyCode::Char('a') if !ctrl => {
+            let list = state.filtered_tasks();
+            if let Some((_, task)) = state.selected_task_in(&list) {
+                let attachments = task
+                    .ticket
+                    .as_ref()
+                    .map(|t| t.attachments.as_slice())
+                    .unwrap_or(&[]);
+                match attachments.len() {
+                    0 => state.show_toast(format!("No attachments for {}", task.key), false),
+                    1 => {
+                        let cfg = config.clone();
+                        let tkey = task.key.clone();
+                        let att = attachments[0].clone();
+                        state.show_toast(format!("Opening {}…", att.filename), false);
+                        spawn_task_action(tx, false, move || {
+                            open_attachment(&cfg, &tkey, &att, AttachmentOpenMode::DefaultApp)
+                        });
+                    }
+                    _ => {
+                        state.attachment_picker_open = true;
+                        state.attachment_picker_index = 0;
+                    }
+                }
+            }
+        }
         KeyCode::Char('p') if !ctrl => {
             let list = state.filtered_tasks();
             if let Some((_, task)) = state.selected_task_in(&list) {
@@ -804,9 +1061,18 @@ fn rect_contains(rect: Rect, col: u16, row: u16) -> bool {
         && row < rect.y.saturating_add(rect.height)
 }
 
-fn handle_mouse_event(mouse: MouseEvent, state: &mut AppState) {
+fn handle_mouse_event(
+    mouse: MouseEvent,
+    state: &mut AppState,
+    config: &HubConfig,
+    tx: &mpsc::Sender<AppEvent>,
+) {
     let col = mouse.column;
     let row = mouse.row;
+
+    if state.attachment_picker_open {
+        return;
+    }
 
     match mouse.kind {
         MouseEventKind::Down(MouseButton::Left) => {
@@ -820,6 +1086,27 @@ fn handle_mouse_event(mouse: MouseEvent, state: &mut AppState) {
             for (tab, rect) in state.tab_rects {
                 if rect_contains(rect, col, row) {
                     state.set_tab(tab);
+                    return;
+                }
+            }
+            for (att_idx, rect) in &state.attachment_rects {
+                if rect_contains(*rect, col, row) {
+                    let list = state.filtered_tasks();
+                    if let Some((_, task)) = state.selected_task_in(&list) {
+                        if let Some(att) = task
+                            .ticket
+                            .as_ref()
+                            .and_then(|t| t.attachments.get(*att_idx))
+                        {
+                            let cfg = config.clone();
+                            let tkey = task.key.clone();
+                            let att = att.clone();
+                            state.show_toast(format!("Opening {}…", att.filename), false);
+                            spawn_task_action(tx, false, move || {
+                                open_attachment(&cfg, &tkey, &att, AttachmentOpenMode::DefaultApp)
+                            });
+                        }
+                    }
                     return;
                 }
             }
@@ -916,7 +1203,7 @@ pub fn run_tui(db: &Connection, config: &HubConfig) -> Result<(), String> {
         if event::poll(Duration::from_millis(100)).map_err(|e| format!("Event poll failed: {e}"))? {
             match event::read().map_err(|e| format!("Event read failed: {e}"))? {
                 Event::Key(key) => handle_key_event(key, &mut state, db, config, &tx),
-                Event::Mouse(mouse) => handle_mouse_event(mouse, &mut state),
+                Event::Mouse(mouse) => handle_mouse_event(mouse, &mut state, config, &tx),
                 Event::Resize(_, _) => {}
                 _ => {}
             }
@@ -983,6 +1270,7 @@ mod tests {
                 from_status: "Open".to_string(),
                 to_status: "In Progress".to_string(),
             }],
+            attachments: Vec::new(),
             synced_at: 1_700_000_000_000,
         };
 
@@ -1106,6 +1394,7 @@ mod tests {
             db_path: PathBuf::new(),
             snapshot_path: PathBuf::new(),
             agents_dir: PathBuf::new(),
+            attachments_dir: PathBuf::new(),
             jira_url: String::new(),
             jira_user: String::new(),
             jira_keychain_service: String::new(),
@@ -1321,5 +1610,88 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn renders_attachment_picker_and_navigates_with_keys() {
+        use crate::types::TicketAttachment;
+
+        let mut snapshot = sample_snapshot();
+        if let Some(ticket) = snapshot.tasks[0].ticket.as_mut() {
+            ticket.attachments = vec![
+                TicketAttachment {
+                    id: "1".to_string(),
+                    filename: "before.png".to_string(),
+                    mime_type: "image/png".to_string(),
+                    size: 12_345,
+                    content_url: "https://support.zabbix.com/secure/attachment/1/before.png"
+                        .to_string(),
+                    author: "Alice".to_string(),
+                    created: "2026-12-18T10:00:00.000+0200".to_string(),
+                    created_ms: 1_700_000_000_000,
+                },
+                TicketAttachment {
+                    id: "2".to_string(),
+                    filename: "repro.mp4".to_string(),
+                    mime_type: "video/mp4".to_string(),
+                    size: 2_500_000,
+                    content_url: "https://support.zabbix.com/secure/attachment/2/repro.mp4"
+                        .to_string(),
+                    author: "Bob".to_string(),
+                    created: "2026-12-18T10:05:00.000+0200".to_string(),
+                    created_ms: 1_700_000_300_000,
+                },
+            ];
+        }
+
+        let mut state = AppState::new(snapshot);
+        let db = Connection::open_in_memory().expect("in-memory db");
+        let cfg = sample_config();
+        let (tx, _rx) = mpsc::channel::<AppEvent>();
+
+        handle_key_event(
+            KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE),
+            &mut state,
+            &db,
+            &cfg,
+            &tx,
+        );
+        assert!(state.attachment_picker_open);
+        assert_eq!(state.attachment_picker_index, 0);
+
+        handle_key_event(
+            KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE),
+            &mut state,
+            &db,
+            &cfg,
+            &tx,
+        );
+        assert_eq!(state.attachment_picker_index, 1);
+
+        let backend = TestBackend::new(120, 32);
+        let mut terminal = Terminal::new(backend).expect("test terminal");
+        terminal
+            .draw(|f| render(f, &mut state))
+            .expect("render with attachment picker should succeed");
+
+        let buf = terminal.backend().buffer();
+        let mut rendered = String::new();
+        for y in 0..32 {
+            for x in 0..120 {
+                rendered.push_str(buf[(x, y)].symbol());
+            }
+            rendered.push('\n');
+        }
+        assert!(rendered.contains("before.png"));
+        assert!(rendered.contains("repro.mp4"));
+
+        handle_key_event(
+            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+            &mut state,
+            &db,
+            &cfg,
+            &tx,
+        );
+        assert!(!state.attachment_picker_open);
     }
 }

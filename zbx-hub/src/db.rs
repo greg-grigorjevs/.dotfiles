@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use crate::types::{
     now_ms, parse_iso_ms, DataSource, ReadState, SourceSyncStatus, StatusChange, TaskRecord,
-    Ticket, TicketComment,
+    Ticket, TicketAttachment, TicketComment,
 };
 
 pub fn open_db(db_path: &Path) -> Result<Connection, String> {
@@ -48,6 +48,7 @@ pub fn open_db(db_path: &Path) -> Result<Connection, String> {
           description TEXT NOT NULL,
           comments_json TEXT NOT NULL,
           changelog_json TEXT NOT NULL,
+          attachments_json TEXT,
           synced_at INTEGER NOT NULL
         );
 
@@ -75,6 +76,27 @@ pub fn open_db(db_path: &Path) -> Result<Connection, String> {
         ",
     )
     .map_err(|e| format!("failed to initialize database schema: {e}"))?;
+
+    let has_attachments_col: bool = {
+        let mut stmt = conn
+            .prepare("PRAGMA table_info(tickets)")
+            .map_err(|e| format!("failed to inspect tickets schema: {e}"))?;
+        let cols = stmt
+            .query_map([], |row| row.get::<_, String>(1))
+            .map_err(|e| format!("failed to read tickets columns: {e}"))?;
+        let mut found = false;
+        for col in cols {
+            if col.map_err(|e| format!("column read failed: {e}"))? == "attachments_json" {
+                found = true;
+                break;
+            }
+        }
+        found
+    };
+    if !has_attachments_col {
+        conn.execute("ALTER TABLE tickets ADD COLUMN attachments_json TEXT", [])
+            .map_err(|e| format!("failed to add attachments_json column: {e}"))?;
+    }
 
     Ok(conn)
 }
@@ -166,12 +188,17 @@ fn parse_changelog(raw: &str) -> Vec<StatusChange> {
     out
 }
 
+fn parse_attachments(raw: &str) -> Vec<TicketAttachment> {
+    serde_json::from_str::<Vec<TicketAttachment>>(raw).unwrap_or_default()
+}
+
 pub fn get_tickets(db: &Connection) -> Result<Vec<Ticket>, String> {
     let mut stmt = db
         .prepare(
             "SELECT key, summary, status, issue_type, priority, assignee,
                     fix_versions_json, is_assigned, is_watched, updated_at,
-                    details_updated_at, description, comments_json, changelog_json, synced_at
+                    details_updated_at, description, comments_json, changelog_json,
+                    attachments_json, synced_at
              FROM tickets",
         )
         .map_err(|e| format!("get_tickets prepare failed: {e}"))?;
@@ -181,8 +208,10 @@ pub fn get_tickets(db: &Connection) -> Result<Vec<Ticket>, String> {
             let fix_versions_json: String = row.get(6)?;
             let is_assigned: i64 = row.get(7)?;
             let is_watched: i64 = row.get(8)?;
+            let details_updated_at: Option<String> = row.get(10)?;
             let comments_json: String = row.get(12)?;
             let changelog_json: String = row.get(13)?;
+            let attachments_json: Option<String> = row.get(14)?;
 
             Ok(Ticket {
                 key: row.get(0)?,
@@ -195,11 +224,17 @@ pub fn get_tickets(db: &Connection) -> Result<Vec<Ticket>, String> {
                 is_assigned: is_assigned == 1,
                 is_watched: is_watched == 1,
                 updated_at: row.get(9)?,
-                details_updated_at: row.get(10)?,
+                // Force a one-time detail re-fetch for legacy rows missing attachments_json
+                // so they pick up both attachments and full untruncated comment bodies.
+                details_updated_at: attachments_json.as_ref().and(details_updated_at),
                 description: row.get(11)?,
                 comments: parse_comments(&comments_json),
                 changelog: parse_changelog(&changelog_json),
-                synced_at: row.get(14)?,
+                attachments: attachments_json
+                    .as_deref()
+                    .map(parse_attachments)
+                    .unwrap_or_default(),
+                synced_at: row.get(15)?,
             })
         })
         .map_err(|e| format!("get_tickets query failed: {e}"))?;
@@ -227,8 +262,9 @@ pub fn upsert_tickets(
                 "INSERT INTO tickets (
                   key, summary, status, issue_type, priority, assignee,
                   fix_versions_json, is_assigned, is_watched, updated_at,
-                  details_updated_at, description, comments_json, changelog_json, synced_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+                  details_updated_at, description, comments_json, changelog_json,
+                  attachments_json, synced_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
                 ON CONFLICT(key) DO UPDATE SET
                   summary = excluded.summary,
                   status = excluded.status,
@@ -243,6 +279,7 @@ pub fn upsert_tickets(
                   description = excluded.description,
                   comments_json = excluded.comments_json,
                   changelog_json = excluded.changelog_json,
+                  attachments_json = excluded.attachments_json,
                   synced_at = excluded.synced_at",
             )
             .map_err(|e| format!("upsert prepare failed: {e}"))?;
@@ -267,6 +304,8 @@ pub fn upsert_tickets(
                 .map_err(|e| format!("serialize comments failed: {e}"))?;
             let changelog_json = serde_json::to_string(&ticket.changelog)
                 .map_err(|e| format!("serialize changelog failed: {e}"))?;
+            let attachments_json = serde_json::to_string(&ticket.attachments)
+                .map_err(|e| format!("serialize attachments failed: {e}"))?;
 
             upsert_ticket_stmt
                 .execute(params![
@@ -284,6 +323,7 @@ pub fn upsert_tickets(
                     ticket.description,
                     comments_json,
                     changelog_json,
+                    attachments_json,
                     ticket.synced_at,
                 ])
                 .map_err(|e| format!("upsert_ticket execute failed: {e}"))?;
@@ -555,6 +595,7 @@ mod tests {
             description: "Details".to_string(),
             comments,
             changelog: Vec::new(),
+            attachments: Vec::new(),
             synced_at: 1_000,
         }
     }

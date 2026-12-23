@@ -209,6 +209,86 @@ pub struct StatusChange {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct TicketAttachment {
+    pub id: String,
+    pub filename: String,
+    pub mime_type: String,
+    pub size: u64,
+    pub content_url: String,
+    pub author: String,
+    pub created: String,
+    pub created_ms: i64,
+}
+
+impl TicketAttachment {
+    pub fn is_image(&self) -> bool {
+        let mime = self.mime_type.to_lowercase();
+        if mime.starts_with("image/") {
+            return true;
+        }
+        let lower = self.filename.to_lowercase();
+        [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".heic", ".tiff"]
+            .iter()
+            .any(|ext| lower.ends_with(ext))
+    }
+
+    pub fn is_video(&self) -> bool {
+        let mime = self.mime_type.to_lowercase();
+        if mime.starts_with("video/") {
+            return true;
+        }
+        let lower = self.filename.to_lowercase();
+        [".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v"]
+            .iter()
+            .any(|ext| lower.ends_with(ext))
+    }
+
+    pub fn is_audio(&self) -> bool {
+        let mime = self.mime_type.to_lowercase();
+        if mime.starts_with("audio/") {
+            return true;
+        }
+        let lower = self.filename.to_lowercase();
+        [".mp3", ".wav", ".m4a", ".ogg", ".flac", ".aac"]
+            .iter()
+            .any(|ext| lower.ends_with(ext))
+    }
+
+    pub fn is_pdf(&self) -> bool {
+        self.mime_type.eq_ignore_ascii_case("application/pdf")
+            || self.filename.to_lowercase().ends_with(".pdf")
+    }
+
+    pub fn kind_label(&self) -> &'static str {
+        if self.is_image() {
+            "IMG"
+        } else if self.is_video() {
+            "VID"
+        } else if self.is_audio() {
+            "AUD"
+        } else if self.is_pdf() {
+            "PDF"
+        } else {
+            "FILE"
+        }
+    }
+
+    pub fn format_size(&self) -> String {
+        const KB: f64 = 1024.0;
+        const MB: f64 = KB * 1024.0;
+        let b = self.size as f64;
+        if b >= MB {
+            format!("{:.1} MB", b / MB)
+        } else if b >= KB {
+            format!("{:.0} KB", b / KB)
+        } else {
+            format!("{} B", self.size)
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Ticket {
     pub key: String,
     pub summary: String,
@@ -224,6 +304,8 @@ pub struct Ticket {
     pub description: String,
     pub comments: Vec<TicketComment>,
     pub changelog: Vec<StatusChange>,
+    #[serde(default)]
+    pub attachments: Vec<TicketAttachment>,
     pub synced_at: i64,
 }
 

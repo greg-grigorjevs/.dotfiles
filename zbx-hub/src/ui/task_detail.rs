@@ -7,8 +7,9 @@ use ratatui::widgets::{Block, BorderType, Borders, Padding, Paragraph, Wrap};
 use ratatui::Frame;
 use unicode_width::UnicodeWidthStr;
 
-use crate::types::TaskRecord;
-use crate::ui::format::{agent_state_color, build_result_color, format_relative_time, truncate};
+use crate::types::{TaskRecord, TicketAttachment};
+use crate::ui::format::{agent_state_color, build_result_color, format_relative_time};
+use crate::ui::markdown::render_markdown;
 use crate::ui::theme;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,7 +40,17 @@ impl DetailTab {
 pub struct DetailRenderResult {
     pub content_area: Rect,
     pub tab_rects: [(DetailTab, Rect); 3],
+    pub attachment_rects: Vec<(usize, Rect)>,
     pub max_scroll: u16,
+}
+
+fn attachment_kind_color(att: &TicketAttachment) -> Color {
+    match att.kind_label() {
+        "IMG" => theme::GREEN,
+        "VID" | "AUD" => theme::ORANGE,
+        "PDF" => theme::RED,
+        _ => theme::CYAN,
+    }
 }
 
 fn push_bordered_block(lines: &mut Vec<Line<'static>>, bar_color: Color, body_lines: Vec<Line<'static>>) {
@@ -49,19 +60,6 @@ fn push_bordered_block(lines: &mut Vec<Line<'static>>, bar_color: Color, body_li
         spans.push(bar.clone());
         spans.append(&mut line.spans);
         lines.push(Line::from(spans));
-    }
-}
-
-fn push_multiline_text(
-    target: &mut Vec<Line<'static>>,
-    text: &str,
-    style: Style,
-) {
-    if text.is_empty() {
-        return;
-    }
-    for segment in text.split('\n') {
-        target.push(Line::styled(segment.to_string(), style));
     }
 }
 
@@ -134,6 +132,7 @@ pub fn render_task_detail(
                 (DetailTab::Code, Rect::default()),
                 (DetailTab::Sessions, Rect::default()),
             ],
+            attachment_rects: Vec::new(),
             max_scroll: 0,
         };
     };
@@ -244,6 +243,18 @@ pub fn render_task_detail(
             Style::default().fg(theme::GREEN),
         ));
     }
+    let att_count = task
+        .ticket
+        .as_ref()
+        .map(|t| t.attachments.len())
+        .unwrap_or(0);
+    if att_count > 0 {
+        meta_spans.push(Span::raw("  "));
+        meta_spans.push(Span::styled(
+            format!("media:{att_count}"),
+            Style::default().fg(theme::ORANGE),
+        ));
+    }
     frame.render_widget(Paragraph::new(Line::from(meta_spans)), header_rows[1]);
 
     // Tab bar line
@@ -321,6 +332,13 @@ pub fn render_task_detail(
 
     // Tab content
     let mut content_lines: Vec<Line<'static>> = Vec::new();
+    let mut attachment_line_indices: Vec<(usize, usize)> = Vec::new();
+    let attachments: &[TicketAttachment] = task
+        .ticket
+        .as_ref()
+        .map(|t| t.attachments.as_slice())
+        .unwrap_or(&[]);
+
     match active_tab {
         DetailTab::Overview => {
             if !task.fix_versions.is_empty() {
@@ -328,6 +346,47 @@ pub fn render_task_detail(
                     format!("Fix versions: {}", task.fix_versions.join(", ")),
                     Style::default().fg(theme::MUTED),
                 ));
+                content_lines.push(Line::raw(""));
+            }
+
+            if !attachments.is_empty() {
+                content_lines.push(Line::styled(
+                    format!("Attachments ({}) — press a to view", attachments.len()),
+                    Style::default()
+                        .fg(theme::ACCENT)
+                        .add_modifier(Modifier::BOLD),
+                ));
+                for (idx, att) in attachments.iter().enumerate() {
+                    let line_idx = content_lines.len();
+                    attachment_line_indices.push((idx, line_idx));
+                    let color = attachment_kind_color(att);
+                    content_lines.push(Line::from(vec![
+                        Span::styled(
+                            format!("  [{}] ", idx + 1),
+                            Style::default().fg(theme::DIM),
+                        ),
+                        Span::styled(
+                            format!("[{:<4}]", att.kind_label()),
+                            Style::default().fg(color).add_modifier(Modifier::BOLD),
+                        ),
+                        Span::raw(" "),
+                        Span::styled(
+                            att.filename.clone(),
+                            Style::default()
+                                .fg(theme::TEXT)
+                                .add_modifier(Modifier::UNDERLINED),
+                        ),
+                        Span::styled(
+                            format!(
+                                " · {} · {} · {}",
+                                att.format_size(),
+                                att.author,
+                                format_relative_time(Some(att.created_ms), now_ms_val)
+                            ),
+                            Style::default().fg(theme::MUTED),
+                        ),
+                    ]));
+                }
                 content_lines.push(Line::raw(""));
             }
 
@@ -402,8 +461,12 @@ pub fn render_task_detail(
                             .fg(if is_unread { theme::YELLOW } else { theme::CYAN })
                             .add_modifier(Modifier::BOLD),
                     ));
-                    let body = truncate(&comment.body, 700);
-                    push_multiline_text(&mut block_lines, &body, Style::default().fg(theme::TEXT));
+                    let md_lines = render_markdown(
+                        &comment.body,
+                        Style::default().fg(theme::TEXT),
+                        attachments,
+                    );
+                    block_lines.extend(md_lines);
                     push_bordered_block(
                         &mut content_lines,
                         if is_unread { theme::YELLOW } else { theme::BORDER },
@@ -422,8 +485,12 @@ pub fn render_task_detail(
                             .fg(theme::ACCENT)
                             .add_modifier(Modifier::BOLD),
                     ));
-                    let desc = truncate(&ticket.description, 1200);
-                    push_multiline_text(&mut content_lines, &desc, Style::default().fg(theme::MUTED));
+                    let desc_lines = render_markdown(
+                        &ticket.description,
+                        Style::default().fg(theme::MUTED),
+                        attachments,
+                    );
+                    content_lines.extend(desc_lines);
                 }
             }
         }
@@ -671,6 +738,25 @@ pub fn render_task_detail(
     let max_scroll = total_lines.saturating_sub(content_inner.height);
     let clamped_scroll = scroll.min(max_scroll);
 
+    let mut attachment_rects = Vec::new();
+    for (att_idx, line_idx) in attachment_line_indices {
+        let row_y = count_wrapped_lines(&content_lines[..line_idx], content_inner.width.max(1));
+        if row_y >= clamped_scroll {
+            let screen_offset = row_y - clamped_scroll;
+            if screen_offset < content_inner.height {
+                attachment_rects.push((
+                    att_idx,
+                    Rect {
+                        x: content_inner.x,
+                        y: content_inner.y + screen_offset,
+                        width: content_inner.width,
+                        height: 1,
+                    },
+                ));
+            }
+        }
+    }
+
     let para = Paragraph::new(content_lines)
         .wrap(Wrap { trim: false })
         .block(content_block)
@@ -680,6 +766,7 @@ pub fn render_task_detail(
     DetailRenderResult {
         content_area,
         tab_rects,
+        attachment_rects,
         max_scroll,
     }
 }

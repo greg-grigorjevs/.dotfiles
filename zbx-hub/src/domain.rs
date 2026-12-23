@@ -416,6 +416,7 @@ mod tests {
                 description: String::new(),
                 comments: Vec::new(),
                 changelog: Vec::new(),
+                attachments: Vec::new(),
                 synced_at: 1000,
             },
             Ticket {
@@ -433,6 +434,7 @@ mod tests {
                 description: String::new(),
                 comments: Vec::new(),
                 changelog: Vec::new(),
+                attachments: Vec::new(),
                 synced_at: 1000,
             },
         ];

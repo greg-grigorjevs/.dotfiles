@@ -11,6 +11,7 @@ pub struct HubConfig {
     pub db_path: PathBuf,
     pub snapshot_path: PathBuf,
     pub agents_dir: PathBuf,
+    pub attachments_dir: PathBuf,
     pub jira_url: String,
     pub jira_user: String,
     pub jira_keychain_service: String,
@@ -117,6 +118,7 @@ pub fn load_config_from_env(env: &HashMap<String, String>) -> HubConfig {
         db_path: state_dir.join("hub.db"),
         snapshot_path: state_dir.join("snapshot.json"),
         agents_dir: state_dir.join("agents"),
+        attachments_dir: state_dir.join("attachments"),
         jira_url: trim_trailing_slash(
             &non_empty(env, "ZBX_JIRA_URL")
                 .unwrap_or_else(|| "https://support.zabbix.com".to_string()),

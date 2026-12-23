@@ -10,7 +10,7 @@ use crate::config::HubConfig;
 use crate::http::get_json;
 use crate::keychain::{read_secret_token, TokenLookup};
 use crate::sync::map_limited;
-use crate::types::{now_ms, parse_iso_ms, StatusChange, Ticket, TicketComment};
+use crate::types::{now_ms, parse_iso_ms, StatusChange, Ticket, TicketAttachment, TicketComment};
 
 fn as_str(val: Option<&Value>) -> &str {
     val.and_then(Value::as_str).unwrap_or("")
@@ -36,20 +36,69 @@ fn field_name(value: Option<&Value>) -> String {
         .to_string()
 }
 
-fn clean_jira_text(raw: &str, max_chars: usize) -> String {
+fn clean_jira_text(raw: &str) -> String {
+    static CODE_LANG_RE: OnceLock<Regex> = OnceLock::new();
+    let code_lang_re = CODE_LANG_RE
+        .get_or_init(|| Regex::new(r"\{code:([a-zA-Z0-9_+#-]+)(?:\|[^}]*)?\}").expect("code lang regex"));
     static CODE_RE: OnceLock<Regex> = OnceLock::new();
     let code_re = CODE_RE.get_or_init(|| Regex::new(r"\{code(?::[^}]*)?\}").expect("code regex"));
 
-    let normalized = raw.replace("\r\n", "\n");
-    let step1 = code_re.replace_all(&normalized, "```");
+    let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
+    let step0 = code_lang_re.replace_all(&normalized, |caps: &regex::Captures| {
+        format!("```{}", &caps[1])
+    });
+    let step1 = code_re.replace_all(&step0, "```");
     let step2 = step1.replace("{noformat}", "```");
-    let cleaned = step2.trim();
+    step2.trim().to_string()
+}
 
-    if cleaned.chars().count() <= max_chars {
-        return cleaned.to_string();
+fn parse_attachments(fields: Option<&serde_json::Map<String, Value>>) -> Vec<TicketAttachment> {
+    let Some(raw_attachments) = fields
+        .and_then(|f| f.get("attachment"))
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+
+    let mut parsed = Vec::new();
+    for a in raw_attachments {
+        let Some(a_obj) = a.as_object() else {
+            continue;
+        };
+        let id = as_str(a_obj.get("id")).to_string();
+        let filename = as_str(a_obj.get("filename")).to_string();
+        let content_url = as_str(a_obj.get("content")).to_string();
+        if id.is_empty() || filename.is_empty() || content_url.is_empty() {
+            continue;
+        }
+        let mime_type = as_str(a_obj.get("mimeType")).to_string();
+        let size = a_obj.get("size").and_then(Value::as_u64).unwrap_or(0);
+        let created = as_str(a_obj.get("created")).to_string();
+        let author_obj = a_obj.get("author").and_then(Value::as_object);
+        let author = author_obj
+            .and_then(|u| {
+                u.get("displayName")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| u.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()))
+            })
+            .unwrap_or("unknown")
+            .to_string();
+
+        parsed.push(TicketAttachment {
+            id,
+            filename,
+            mime_type,
+            size,
+            content_url,
+            author,
+            created_ms: parse_iso_ms(&created),
+            created,
+        });
     }
-    let truncated: String = cleaned.chars().take(max_chars).collect();
-    format!("{truncated}\n… [truncated]")
+
+    parsed.sort_by_key(|a| a.created_ms);
+    parsed
 }
 
 struct SearchHit {
@@ -220,7 +269,7 @@ fn parse_comments(fields: Option<&serde_json::Map<String, Value>>) -> Vec<Ticket
             author_display_name,
             created_ms: parse_iso_ms(&created),
             created,
-            body: clean_jira_text(body, 2500),
+            body: clean_jira_text(body),
         });
     }
 
@@ -382,7 +431,7 @@ pub fn collect_jira_tickets(
         }
 
         let detail_url = format!(
-            "{}/rest/api/2/issue/{}?expand=changelog&fields=comment,description",
+            "{}/rest/api/2/issue/{}?expand=changelog&fields=comment,description,attachment",
             config.jira_url,
             urlencoding::encode(&hit.key)
         );
@@ -392,10 +441,10 @@ pub fn collect_jira_tickets(
                 let fields = detail.get("fields").and_then(Value::as_object);
                 let description = clean_jira_text(
                     as_str(fields.and_then(|f| f.get("description"))),
-                    4000,
                 );
                 let comments = parse_comments(fields);
                 let changelog = parse_status_changelog(&detail);
+                let attachments = parse_attachments(fields);
 
                 Ticket {
                     key: hit.key.clone(),
@@ -412,6 +461,7 @@ pub fn collect_jira_tickets(
                     description,
                     comments,
                     changelog,
+                    attachments,
                     synced_at: now,
                 }
             }
@@ -432,6 +482,7 @@ pub fn collect_jira_tickets(
                     description: existing.map(|e| e.description.clone()).unwrap_or_default(),
                     comments: existing.map(|e| e.comments.clone()).unwrap_or_default(),
                     changelog: existing.map(|e| e.changelog.clone()).unwrap_or_default(),
+                    attachments: existing.map(|e| e.attachments.clone()).unwrap_or_default(),
                     synced_at: now,
                 }
             }

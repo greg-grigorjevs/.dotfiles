@@ -1,8 +1,123 @@
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 use crate::config::HubConfig;
+use crate::http::download_file;
+use crate::keychain::{read_secret_token, TokenLookup};
 use crate::sync::workspace::{close_workspace, focus_workspace, open_in_workspace};
-use crate::types::{TaskRecord, WorktreeInfo};
+use crate::types::{TaskRecord, TicketAttachment, WorktreeInfo};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttachmentOpenMode {
+    DefaultApp,
+    QuickLook,
+    Browser,
+}
+
+fn sanitize_filename(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|ch| match ch {
+            '/' | '\\' | ':' | '\0' => '_',
+            c if c.is_control() => '_',
+            c => c,
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches('.').trim();
+    if trimmed.is_empty() {
+        "attachment".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+pub fn attachment_cache_path(
+    config: &HubConfig,
+    ticket_key: &str,
+    attachment: &TicketAttachment,
+) -> PathBuf {
+    let safe_key = sanitize_filename(ticket_key);
+    let safe_id = sanitize_filename(&attachment.id);
+    let safe_name = sanitize_filename(&attachment.filename);
+    config
+        .attachments_dir
+        .join(safe_key)
+        .join(format!("{safe_id}-{safe_name}"))
+}
+
+fn ensure_attachment_downloaded(
+    config: &HubConfig,
+    ticket_key: &str,
+    attachment: &TicketAttachment,
+) -> Result<PathBuf, String> {
+    let path = attachment_cache_path(config, ticket_key, attachment);
+    if path.is_file() {
+        return Ok(path);
+    }
+
+    let token = read_secret_token(&TokenLookup {
+        env_var: "ZBX_JIRA_TOKEN",
+        service: &config.jira_keychain_service,
+        account: &config.jira_user,
+    })?;
+    let auth_header = format!("Bearer {token}");
+    download_file(
+        &attachment.content_url,
+        &[
+            ("Authorization", &auth_header),
+            ("User-Agent", "Mozilla/5.0"),
+        ],
+        &path,
+        60,
+        false,
+        "Jira attachment",
+    )?;
+    Ok(path)
+}
+
+pub fn open_attachment(
+    config: &HubConfig,
+    ticket_key: &str,
+    attachment: &TicketAttachment,
+    mode: AttachmentOpenMode,
+) -> Result<String, String> {
+    if mode == AttachmentOpenMode::Browser {
+        open_external_url(&attachment.content_url)?;
+        return Ok(format!("Opened {} in browser", attachment.filename));
+    }
+
+    let path = ensure_attachment_downloaded(config, ticket_key, attachment)?;
+    match mode {
+        AttachmentOpenMode::DefaultApp => {
+            let output = Command::new("open")
+                .arg(&path)
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .output()
+                .map_err(|e| format!("Failed to launch open: {e}"))?;
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+                return Err(if stderr.is_empty() {
+                    format!("Failed to open {}", attachment.filename)
+                } else {
+                    stderr
+                });
+            }
+            Ok(format!("Opened {}", attachment.filename))
+        }
+        AttachmentOpenMode::QuickLook => {
+            Command::new("qlmanage")
+                .arg("-p")
+                .arg(&path)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| format!("Failed to launch Quick Look: {e}"))?;
+            Ok(format!("Previewing {}", attachment.filename))
+        }
+        AttachmentOpenMode::Browser => unreachable!(),
+    }
+}
 
 pub fn select_worktree(task: &TaskRecord, version_index: usize) -> Option<&WorktreeInfo> {
     if task.worktrees.is_empty() {
