@@ -367,6 +367,24 @@ pub fn render_task_detail(
 
     match active_tab {
         DetailTab::Overview => {
+            if let Some(ticket) = &task.ticket {
+                if !ticket.description.is_empty() {
+                    content_lines.push(Line::styled(
+                        "Description",
+                        Style::default()
+                            .fg(theme::ACCENT)
+                            .add_modifier(Modifier::BOLD),
+                    ));
+                    let desc_lines = render_markdown(
+                        &ticket.description,
+                        Style::default().fg(theme::MUTED),
+                        attachments,
+                    );
+                    content_lines.extend(desc_lines);
+                    content_lines.push(Line::raw(""));
+                }
+            }
+
             if !task.fix_versions.is_empty() {
                 content_lines.push(Line::styled(
                     format!("Fix versions: {}", task.fix_versions.join(", ")),
@@ -506,24 +524,6 @@ pub fn render_task_detail(
                     if idx + 1 < ordered.len() {
                         content_lines.push(Line::raw(""));
                     }
-                }
-            }
-
-            if let Some(ticket) = &task.ticket {
-                if !ticket.description.is_empty() {
-                    content_lines.push(Line::raw(""));
-                    content_lines.push(Line::styled(
-                        "Description",
-                        Style::default()
-                            .fg(theme::ACCENT)
-                            .add_modifier(Modifier::BOLD),
-                    ));
-                    let desc_lines = render_markdown(
-                        &ticket.description,
-                        Style::default().fg(theme::MUTED),
-                        attachments,
-                    );
-                    content_lines.extend(desc_lines);
                 }
             }
         }
