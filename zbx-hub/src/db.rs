@@ -484,6 +484,20 @@ pub fn set_kv<T: Serialize + ?Sized>(
     Ok(())
 }
 
+pub fn get_kv<T: DeserializeOwned>(db: &Connection, key: &str) -> Option<T> {
+    let raw: String = db
+        .query_row(
+            "SELECT value_json FROM kv_cache WHERE key = ?1",
+            params![key],
+            |r| r.get(0),
+        )
+        .optional()
+        .ok()
+        .flatten()?;
+
+    serde_json::from_str::<T>(&raw).ok()
+}
+
 pub fn get_kv_vec<T: DeserializeOwned>(db: &Connection, key: &str) -> Vec<T> {
     let row: Option<String> = db
         .query_row(

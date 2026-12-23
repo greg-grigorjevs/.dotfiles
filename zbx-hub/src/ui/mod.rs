@@ -25,6 +25,7 @@ use ratatui_image::picker::{Picker, ProtocolType};
 use ratatui_image::protocol::StatefulProtocol;
 use ratatui_image::StatefulImage;
 use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
 use unicode_width::UnicodeWidthStr;
 
 use crate::actions::{
@@ -32,7 +33,7 @@ use crate::actions::{
     open_external_url, open_lazygit_for_task, AttachmentOpenMode,
 };
 use crate::config::HubConfig;
-use crate::db::{mark_task_read, open_db};
+use crate::db::{get_kv, mark_task_read, open_db, set_kv};
 use crate::fuzzy::score_task;
 use crate::sync::{build_snapshot, sync_all};
 use crate::types::{now_ms, AgentState, HubSnapshot, TaskRecord, TicketAttachment, TicketRelation};
@@ -40,14 +41,30 @@ use crate::ui::format::{format_relative_time, truncate_width};
 use crate::ui::task_detail::{render_task_detail, DetailTab};
 use crate::ui::task_list::render_task_list;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+const UI_STATE_KV_KEY: &str = "ui_state";
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum FilterMode {
+    #[default]
     All,
     Attention,
     Assigned,
     Review,
     Watched,
     Local,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+struct PersistedUiState {
+    query: String,
+    filter_mode: FilterMode,
+    active_tab: DetailTab,
+    selected_key: Option<String>,
+    selected_version_index: usize,
+    detail_scroll: u16,
+    list_offset: usize,
 }
 
 impl FilterMode {
@@ -165,6 +182,44 @@ impl AppState {
             attachment_preview_inflight: HashSet::new(),
             should_quit: false,
         }
+    }
+
+    fn persisted_state(&self) -> PersistedUiState {
+        PersistedUiState {
+            query: self.query.clone(),
+            filter_mode: self.filter_mode,
+            active_tab: self.active_tab,
+            selected_key: self.selected_key.clone(),
+            selected_version_index: self.selected_version_index,
+            detail_scroll: self.detail_scroll,
+            list_offset: self.list_state.offset(),
+        }
+    }
+
+    fn apply_persisted_state(&mut self, persisted: PersistedUiState) {
+        self.query = persisted.query;
+        self.filter_mode = persisted.filter_mode;
+        self.active_tab = persisted.active_tab;
+
+        let filtered = self.filtered_tasks();
+        if let Some(key) = persisted.selected_key {
+            if let Some(task) = filtered.iter().find(|t| t.key == key) {
+                self.selected_key = Some(key);
+                let max_ver = task.worktrees.len().saturating_sub(1);
+                self.selected_version_index = persisted.selected_version_index.min(max_ver);
+                self.detail_scroll = persisted.detail_scroll;
+                *self.list_state.offset_mut() = persisted.list_offset;
+                return;
+            }
+        }
+
+        self.selected_key = filtered
+            .first()
+            .or_else(|| self.snapshot.tasks.first())
+            .map(|t| t.key.clone());
+        self.selected_version_index = 0;
+        self.detail_scroll = 0;
+        *self.list_state.offset_mut() = 0;
     }
 
     pub fn show_toast(&mut self, message: impl Into<String>, is_error: bool) {
@@ -1309,9 +1364,20 @@ fn handle_mouse_event(
     }
 }
 
+fn load_ui_state(db: &Connection) -> Option<PersistedUiState> {
+    get_kv(db, UI_STATE_KV_KEY)
+}
+
+fn save_ui_state(db: &Connection, state: &AppState) -> Result<(), String> {
+    set_kv(db, UI_STATE_KV_KEY, &state.persisted_state(), now_ms())
+}
+
 pub fn run_tui(db: &Connection, config: &HubConfig) -> Result<(), String> {
     let initial = build_snapshot(db, config)?;
     let mut state = AppState::new(initial);
+    if let Some(persisted) = load_ui_state(db) {
+        state.apply_persisted_state(persisted);
+    }
     let mut guard = TerminalGuard::init().map_err(|e| format!("Failed to init terminal: {e}"))?;
     if let Ok(picker) = Picker::from_query_stdio() {
         state.image_picker = picker;
@@ -1409,6 +1475,7 @@ pub fn run_tui(db: &Connection, config: &HubConfig) -> Result<(), String> {
         }
     }
 
+    let _ = save_ui_state(db, &state);
     Ok(())
 }
 
@@ -1902,5 +1969,80 @@ mod tests {
             &tx,
         );
         assert!(!state.attachment_picker_open);
+    }
+
+    #[test]
+    fn persists_and_restores_ui_state_in_db() {
+        use std::path::Path;
+
+        use crate::db::open_db;
+
+        use super::{load_ui_state, save_ui_state, FilterMode};
+
+        let mut snapshot = sample_snapshot();
+        let mut second = snapshot.tasks[0].clone();
+        second.key = "ZBX-28002".to_string();
+        second.worktrees.push(second.worktrees[0].clone());
+        second.worktrees[1].branch = "ZBX-28002-8.0".to_string();
+        second.worktrees[1].version = Some("8.0".to_string());
+        second.relations = vec![TicketRelation::Review];
+        snapshot.tasks.push(second);
+
+        let db = open_db(Path::new(":memory:")).expect("in-memory db with schema");
+
+        let mut state = AppState::new(snapshot.clone());
+        state.query = "28002".to_string();
+        state.filter_mode = FilterMode::Review;
+        state.active_tab = DetailTab::Code;
+        state.selected_key = Some("ZBX-28002".to_string());
+        state.selected_version_index = 1;
+        state.detail_scroll = 14;
+        *state.list_state.offset_mut() = 2;
+
+        save_ui_state(&db, &state).expect("save_ui_state should succeed");
+
+        let loaded = load_ui_state(&db).expect("load_ui_state should return saved state");
+        let mut restored = AppState::new(snapshot.clone());
+        restored.apply_persisted_state(loaded.clone());
+
+        assert_eq!(restored.query, "28002");
+        assert_eq!(restored.filter_mode, FilterMode::Review);
+        assert_eq!(restored.active_tab, DetailTab::Code);
+        assert_eq!(restored.selected_key.as_deref(), Some("ZBX-28002"));
+        assert_eq!(restored.selected_version_index, 1);
+        assert_eq!(restored.detail_scroll, 14);
+        assert_eq!(restored.list_state.offset(), 2);
+        assert!(!restored.search_focused);
+
+        // Missing selected key falls back to first matching task and resets scroll/version/offset.
+        let mut stale = loaded;
+        stale.query.clear();
+        stale.filter_mode = FilterMode::All;
+        stale.selected_key = Some("ZBX-99999".to_string());
+        let mut fallback = AppState::new(snapshot);
+        fallback.apply_persisted_state(stale);
+
+        assert_eq!(fallback.selected_key.as_deref(), Some("ZBX-28001"));
+        assert_eq!(fallback.selected_version_index, 0);
+        assert_eq!(fallback.detail_scroll, 0);
+        assert_eq!(fallback.list_state.offset(), 0);
+    }
+
+    #[test]
+    fn clamps_restored_version_index_when_worktrees_shrink() {
+        use super::PersistedUiState;
+
+        let snapshot = sample_snapshot();
+        let mut state = AppState::new(snapshot);
+        state.apply_persisted_state(PersistedUiState {
+            selected_key: Some("ZBX-28001".to_string()),
+            selected_version_index: 5,
+            detail_scroll: 7,
+            ..Default::default()
+        });
+
+        assert_eq!(state.selected_key.as_deref(), Some("ZBX-28001"));
+        assert_eq!(state.selected_version_index, 0);
+        assert_eq!(state.detail_scroll, 7);
     }
 }
