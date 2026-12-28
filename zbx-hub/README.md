@@ -34,7 +34,8 @@ zbx-hub focus <KEY> [V]  # Focus (or create) workspace for a ticket/version
 | `Enter` | Focus or open workspace for selected worktree |
 | `v` | Cycle version worktree (`7.0`, `8.0`, `8.2`) on multi-version tickets |
 | `l` | Open `lazygit` in selected worktree |
-| `o` | Open Jira ticket in browser |
+| `o` | Open app (`zb o`) for selected worktree |
+| `i` | Open Jira ticket in browser |
 | `p` | Open primary Bitbucket PR in browser |
 | `m` | Mark ticket read (clears unread comment & status-change badges) |
 | `x` | Close active workspace session for selected ticket |

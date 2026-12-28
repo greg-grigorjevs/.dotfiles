@@ -233,6 +233,29 @@ pub fn open_lazygit_for_task(
     Ok(format!("Opened lazygit in {}", wt.branch))
 }
 
+pub fn open_app_for_task(task: &TaskRecord, version_index: usize) -> Result<String, String> {
+    let Some(wt) = select_worktree(task, version_index) else {
+        return Err(format!("No local worktree for {}", task.key));
+    };
+    let output = Command::new("zb")
+        .arg("o")
+        .current_dir(&wt.path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| format!("Failed to run zb o: {e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(if stderr.is_empty() {
+            format!("Failed to open app for {}", wt.branch)
+        } else {
+            stderr
+        });
+    }
+    Ok(format!("Opened app for {}", wt.branch))
+}
+
 pub fn close_task_session(config: &HubConfig, session_id: &str) -> Result<String, String> {
     close_workspace(config, session_id)?;
     Ok(format!("Closed session {session_id}"))

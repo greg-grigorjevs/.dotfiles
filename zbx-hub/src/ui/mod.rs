@@ -31,7 +31,8 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::actions::{
     close_task_session, ensure_attachment_preview_image, focus_task_workspace,
-    load_supported_versions, open_attachment, open_external_url, open_lazygit_for_task,
+    load_supported_versions, open_app_for_task, open_attachment, open_external_url,
+    open_lazygit_for_task,
     run_zb_worktree_versions, worktree_version_options, AttachmentOpenMode,
 };
 use crate::config::HubConfig;
@@ -1173,7 +1174,7 @@ fn render_footer(frame: &mut Frame, area: Rect, state: &AppState) {
     } else if state.search_focused {
         "type to filter · ↑/↓ move · Tab/S-Tab tabs · Ctrl+d scroll · Ctrl+u clear · ⏎ open · Esc done"
     } else {
-        "j/k move · / search · f filter · s sort · 1-3 tabs · a media · ⏎ open · v ver · l lazygit · o jira · p pr · m read · x close · r sync · q quit"
+        "j/k move · / search · f filter · s sort · 1-3 tabs · a media · ⏎ open · v ver · l lazygit · o app · i jira · p pr · m read · x close · r sync · q quit"
     };
     let inner_w = inner.width as usize;
 
@@ -1769,7 +1770,7 @@ fn handle_key_event(
                 spawn_task_action(tx, false, move || open_lazygit_for_task(&cfg, &task, ver_idx));
             }
         }
-        KeyCode::Char('o') if !ctrl => {
+        KeyCode::Char('i') if !ctrl => {
             let list = state.filtered_tasks();
             if let Some((_, task)) = state.selected_task_in(&list) {
                 let url = task.jira_url.clone();
@@ -1778,6 +1779,14 @@ fn handle_key_event(
                     open_external_url(&url)?;
                     Ok(format!("Opened {key} in browser"))
                 });
+            }
+        }
+        KeyCode::Char('o') if !ctrl => {
+            let list = state.filtered_tasks();
+            if let Some((_, task)) = state.selected_task_in(&list) {
+                let task = task.clone();
+                let ver_idx = state.selected_version_index;
+                spawn_task_action(tx, false, move || open_app_for_task(&task, ver_idx));
             }
         }
         KeyCode::Char('a') if !ctrl => {
