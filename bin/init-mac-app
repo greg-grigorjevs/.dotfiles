@@ -1,0 +1,235 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# -lt 1 || "$1" == "-h" || "$1" == "--help" ]]; then
+    echo "Usage: $(basename "$0") <project-dir> [AppName] [bundle-id]" >&2
+    exit $([[ "${1:-}" == "-h" || "${1:-}" == "--help" ]] && echo 0 || echo 1)
+fi
+
+PROJECT_DIR="$1"
+mkdir -p "$PROJECT_DIR"
+PROJECT_DIR="$(cd "$PROJECT_DIR" && pwd)"
+DIR_NAME="$(basename "$PROJECT_DIR")"
+
+# Derive PascalCase AppName from folder name if not provided (e.g. my-app -> MyApp)
+if [[ -n "${2:-}" ]]; then
+    APP_NAME="$2"
+else
+    APP_NAME="$(printf '%s' "$DIR_NAME" | awk -F'[-_.]' '{
+        out = ""
+        for (i = 1; i <= NF; i++) {
+            if (length($i) > 0) {
+                out = out toupper(substr($i, 1, 1)) substr($i, 2)
+            }
+        }
+        print out
+    }')"
+fi
+
+# Derive bundle id if not provided (e.g. my-app -> com.myapp.app)
+if [[ -n "${3:-}" ]]; then
+    BUNDLE_ID="$3"
+else
+    SLUG="$(printf '%s' "$APP_NAME" | tr '[:upper:]' '[:lower:]')"
+    BUNDLE_ID="com.${SLUG}.app"
+fi
+
+if [[ ! -d "$PROJECT_DIR/.git" ]]; then
+    git -C "$PROJECT_DIR" init -b master >/dev/null
+fi
+
+mkdir -p "$PROJECT_DIR/scripts" "$PROJECT_DIR/.githooks"
+
+BUNDLE_SCRIPT="$PROJECT_DIR/scripts/bundle.sh"
+if [[ ! -e "$BUNDLE_SCRIPT" ]]; then
+    cat > "$BUNDLE_SCRIPT" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+
+RUN_AFTER_BUILD=0
+
+usage() {
+    cat <<'USAGE'
+Usage: ./scripts/bundle.sh [--run] [-h|--help]
+
+Build, package, sign, and install ${APP_NAME}.app into /Applications.
+
+Options:
+  --run         Restart ${APP_NAME} from /Applications after installing
+  -h, --help    Show this help message and exit
+USAGE
+}
+
+while [[ \$# -gt 0 ]]; do
+    case "\$1" in
+        --run)
+            RUN_AFTER_BUILD=1
+            shift
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "Unknown option: \$1" >&2
+            usage >&2
+            exit 1
+            ;;
+    esac
+done
+
+ROOT_DIR="\$(cd "\$(dirname "\$0")/.." && pwd)"
+APP_NAME="${APP_NAME}"
+BUNDLE_ID="${BUNDLE_ID}"
+BUNDLE_DIR="\$ROOT_DIR/build/\${APP_NAME}.app"
+CONTENTS_DIR="\$BUNDLE_DIR/Contents"
+MACOS_DIR="\$CONTENTS_DIR/MacOS"
+RESOURCES_DIR="\$CONTENTS_DIR/Resources"
+INSTALL_PATH="/Applications/\${APP_NAME}.app"
+
+cd "\$ROOT_DIR"
+
+echo "Building \${APP_NAME} (release)..."
+swift build --disable-sandbox -c release
+
+BIN_PATH="\$(swift build --disable-sandbox -c release --show-bin-path)/\${APP_NAME}"
+if [[ ! -f "\$BIN_PATH" ]]; then
+    echo "Error: release binary not found at \$BIN_PATH" >&2
+    exit 1
+fi
+
+rm -rf "\$CONTENTS_DIR/_CodeSignature"
+mkdir -p "\$MACOS_DIR" "\$RESOURCES_DIR"
+
+rm -f "\$MACOS_DIR/\$APP_NAME"
+cp "\$BIN_PATH" "\$MACOS_DIR/\$APP_NAME"
+strip -x "\$MACOS_DIR/\$APP_NAME"
+
+cat > "\$CONTENTS_DIR/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleExecutable</key>
+    <string>\${APP_NAME}</string>
+    <key>CFBundleIdentifier</key>
+    <string>\${BUNDLE_ID}</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>\${APP_NAME}</string>
+    <key>CFBundleDisplayName</key>
+    <string>\${APP_NAME}</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.1.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.0</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+</dict>
+</plist>
+PLIST
+
+plutil -lint "\$CONTENTS_DIR/Info.plist"
+
+SIGN_HELPER="\$HOME/.dotfiles/bin/sign-dev-app"
+if [[ -x "\$SIGN_HELPER" ]]; then
+    "\$SIGN_HELPER" "\$BUNDLE_DIR"
+else
+    echo "Signing \${APP_NAME}.app (ad-hoc)..."
+    codesign --force --deep --sign - "\$BUNDLE_DIR"
+    codesign --verify --deep --strict "\$BUNDLE_DIR"
+fi
+
+WAS_RUNNING=0
+if pgrep -x "\$APP_NAME" >/dev/null 2>&1; then
+    WAS_RUNNING=1
+    echo "Stopping running \${APP_NAME}..."
+    pkill -x "\$APP_NAME" 2>/dev/null || true
+    for _ in \$(seq 1 20); do
+        if ! pgrep -x "\$APP_NAME" >/dev/null 2>&1; then
+            break
+        fi
+        sleep 0.1
+    done
+    if pgrep -x "\$APP_NAME" >/dev/null 2>&1; then
+        pkill -9 -x "\$APP_NAME" 2>/dev/null || true
+        sleep 0.1
+    fi
+fi
+
+echo "Installing to \${INSTALL_PATH}..."
+rm -rf "\$INSTALL_PATH"
+cp -R "\$BUNDLE_DIR" "\$INSTALL_PATH"
+codesign --verify --deep --strict "\$INSTALL_PATH"
+
+echo ""
+echo "Built: \$BUNDLE_DIR"
+echo "Installed: \$INSTALL_PATH"
+
+if [[ "\$RUN_AFTER_BUILD" -eq 1 || "\$WAS_RUNNING" -eq 1 ]]; then
+    echo "Launching \${INSTALL_PATH}..."
+    open "\$INSTALL_PATH"
+fi
+EOF
+    chmod +x "$BUNDLE_SCRIPT"
+fi
+
+REBUILD_HOOK="$PROJECT_DIR/.githooks/rebuild-if-needed"
+if [[ ! -e "$REBUILD_HOOK" ]]; then
+    cat > "$REBUILD_HOOK" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="\$(git rev-parse --show-toplevel)"
+cd "\$ROOT_DIR"
+
+OLD_REV="\${1:-ORIG_HEAD}"
+NEW_REV="\${2:-HEAD}"
+
+if git rev-parse --verify -q "\$OLD_REV" >/dev/null 2>&1; then
+    if ! git diff --quiet "\$OLD_REV" "\$NEW_REV" -- Sources Resources Package.swift scripts 2>/dev/null; then
+        echo "${APP_NAME} sources changed — rebuilding, installing, and restarting..."
+        "\$ROOT_DIR/scripts/bundle.sh" --run
+    fi
+else
+    echo "Rebuilding, installing, and restarting ${APP_NAME}..."
+    "\$ROOT_DIR/scripts/bundle.sh" --run
+fi
+EOF
+    chmod +x "$REBUILD_HOOK"
+fi
+
+POST_MERGE="$PROJECT_DIR/.githooks/post-merge"
+if [[ ! -e "$POST_MERGE" ]]; then
+    cat > "$POST_MERGE" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+exec "$(git rev-parse --show-toplevel)/.githooks/rebuild-if-needed" ORIG_HEAD HEAD
+EOF
+    chmod +x "$POST_MERGE"
+fi
+
+POST_REWRITE="$PROJECT_DIR/.githooks/post-rewrite"
+if [[ ! -e "$POST_REWRITE" ]]; then
+    cat > "$POST_REWRITE" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "${1:-}" == "rebase" ]]; then
+    exec "$(git rev-parse --show-toplevel)/.githooks/rebuild-if-needed" ORIG_HEAD HEAD
+fi
+EOF
+    chmod +x "$POST_REWRITE"
+fi
+
+git -C "$PROJECT_DIR" config core.hooksPath .githooks
+
+echo "Initialized macOS app scaffolding for ${APP_NAME} (${BUNDLE_ID}) in ${PROJECT_DIR}"
+echo "  Build script: $BUNDLE_SCRIPT"
+echo "  Git hooks:    $PROJECT_DIR/.githooks (core.hooksPath enabled)"

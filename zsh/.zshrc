@@ -204,16 +204,52 @@ function rename-worktree() {
 
 function new-project() {
   emulate -L zsh
-  if [[ ${1:-} == -h || ${1:-} == --help ]]; then
-    print 'Usage: new-project <name>'
-    return 0
+  local mac_app=0
+  local name=""
+
+  while (( $# > 0 )); do
+    case $1 in
+      --mac)
+        mac_app=1
+        shift
+        ;;
+      -h|--help)
+        print 'Usage: new-project [--mac] <name>'
+        return 0
+        ;;
+      --)
+        shift
+        break
+        ;;
+      -*)
+        print -u2 "Unknown option: $1"
+        print -u2 'Usage: new-project [--mac] <name>'
+        return 2
+        ;;
+      *)
+        if [[ -n $name ]]; then
+          print -u2 'Usage: new-project [--mac] <name>'
+          return 2
+        fi
+        name=$1
+        shift
+        ;;
+    esac
+  done
+
+  if (( $# > 0 )); then
+    if [[ -n $name || $# -ne 1 ]]; then
+      print -u2 'Usage: new-project [--mac] <name>'
+      return 2
+    fi
+    name=$1
   fi
-  if (( $# != 1 )) || [[ -z $1 || $1 == . || $1 == .. || $1 == */* ]]; then
-    print -u2 'Usage: new-project <name>'
+
+  if [[ -z $name || $name == . || $name == .. || $name == */* ]]; then
+    print -u2 'Usage: new-project [--mac] <name>'
     return 2
   fi
 
-  local name=$1
   local dir="$HOME/dev/$name"
   local label=${name//./_}
   local herdr=${HERDR_BIN_PATH:-herdr}
@@ -227,6 +263,10 @@ function new-project() {
   fi
 
   mkdir -p -- "$dir" || return
+
+  if (( mac_app )); then
+    "$HOME/.dotfiles/bin/init-mac-app" "$dir" || return
+  fi
 
   if [[ -n $rex ]] && {
     [[ -n ${REX_BLOCK:-} || -n ${REX_SERVER:-} || ${TERM_PROGRAM:-} == rex ]] \
