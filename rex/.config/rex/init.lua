@@ -830,10 +830,16 @@ rex.action {
     end
     listed.sessions = session_mru.sort_sessions(listed.sessions, order)
 
-    local seen_receipts = session_mru.read_seen_receipts()
-    local host_id = git_info.local_host_id()
+    local picker_cache = session_mru.read_picker_cache()
+    local seen_receipts = nil
+    local host_id = nil
     local entries = {}
     local cwds = {}
+
+    if not picker_cache then
+      seen_receipts = session_mru.read_seen_receipts()
+      host_id = git_info.local_host_id()
+    end
 
     for _, s in ipairs(listed.sessions) do
       local prefix = (s.session_id == ctx.session_id) and "* " or "  "
@@ -842,25 +848,31 @@ rex.action {
       local tabs_str = ""
       local panes_str = ""
       local status_str = ""
+      local git_str = nil
       local cwd = nil
-      local v = rex.session.view { session_id = s.session_id }
-      if v then
-        local tabs = #(v.windows or {})
-        local panes = 0
-        for _, w in ipairs(v.windows or {}) do
-          for _, layer in ipairs(w.layers or {}) do
-            panes = panes + #(layer.blocks or {})
-          end
-        end
-        tabs_str = string.format("%d %s", tabs, (tabs == 1) and "tab" or "tabs")
-        panes_str = string.format("%d %s", panes, (panes == 1) and "pane" or "panes")
-        status_str = session_mru.session_best_status(v, s.session_id, seen_receipts) or ""
 
-        local primary = git_info.session_primary_block(v)
-        if primary and (not host_id or primary.host_id == host_id) then
-          cwd = git_info.block_cwd(s.session_id, primary.block_id)
-          if cwd then
-            table.insert(cwds, cwd)
+      if picker_cache then
+        local cached = picker_cache[s.session_id]
+        if cached then
+          tabs_str = cached.tabs or ""
+          panes_str = cached.panes or ""
+          status_str = cached.status or ""
+          git_str = cached.git or ""
+        else
+          git_str = ""
+        end
+      else
+        local v = rex.session.view { session_id = s.session_id }
+        if v then
+          tabs_str, panes_str = session_mru.count_tabs_panes(v)
+          status_str = session_mru.session_best_status(v, s.session_id, seen_receipts) or ""
+
+          local primary = git_info.session_primary_block(v)
+          if primary and (not host_id or primary.host_id == host_id) then
+            cwd = git_info.block_cwd(s.session_id, primary.block_id)
+            if cwd then
+              table.insert(cwds, cwd)
+            end
           end
         end
       end
@@ -871,6 +883,7 @@ rex.action {
         tabs = tabs_str,
         panes = panes_str,
         status = status_str,
+        git = git_str,
         cwd = cwd,
       })
     end
@@ -880,9 +893,12 @@ rex.action {
       current_position = "bottom",
     })
 
-    local git_by_cwd = git_info.read_cache()
-    if not git_by_cwd then
-      git_by_cwd = git_info.fetch_many(cwds, 0.25)
+    local git_by_cwd = nil
+    if not picker_cache then
+      git_by_cwd = git_info.read_cache()
+      if not git_by_cwd then
+        git_by_cwd = git_info.fetch_many(cwds, 0.25)
+      end
     end
 
     local function utf8_width(str)
@@ -903,8 +919,10 @@ rex.action {
     local has_git, has_tabs, has_panes, has_status = false, false, false, false
     local w_title, w_git, w_tabs, w_panes = utf8_width(h_title), 0, 0, 0
     for _, e in ipairs(entries) do
-      local subtitle = e.cwd and git_info.format_picker_subtitle(git_by_cwd[e.cwd]) or ""
-      e.git = (subtitle or ""):gsub("[\t\r\n]+", " ")
+      if e.git == nil then
+        local subtitle = e.cwd and git_by_cwd and git_info.format_picker_subtitle(git_by_cwd[e.cwd]) or ""
+        e.git = (subtitle or ""):gsub("[\t\r\n]+", " ")
+      end
       if e.git ~= "" then has_git = true end
       if e.tabs ~= "" then has_tabs = true end
       if e.panes ~= "" then has_panes = true end

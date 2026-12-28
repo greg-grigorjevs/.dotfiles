@@ -6,6 +6,8 @@ local session_mru = require("session_mru")
 
 local last_focused_sid = nil
 local order_sync_timer = nil
+local git_cache = {}
+local session_cwd = {}
 
 local function sync_session_order(sessions, views_by_sid)
   if not sessions then
@@ -13,7 +15,6 @@ local function sync_session_order(sessions, views_by_sid)
     if not listed or not listed.sessions then return end
     sessions = listed.sessions
   end
-  if #sessions <= 1 then return end
 
   local alive = {}
   local cur = {}
@@ -27,14 +28,28 @@ local function sync_session_order(sessions, views_by_sid)
   local seen_receipts = session_mru.read_seen_receipts()
 
   local items = {}
+  local picker_by_sid = {}
   for i, s in ipairs(mru_sessions) do
     local v = views_by_sid and views_by_sid[s.session_id] or rex.session.view { session_id = s.session_id }
     local status = session_mru.session_best_status(v, s.session_id, seen_receipts)
+    local tabs_str, panes_str = session_mru.count_tabs_panes(v)
+    local cwd = session_cwd[s.session_id]
+    local git_sub = (cwd and git_cache[cwd] and git_info.format_picker_subtitle(git_cache[cwd])) or ""
+    picker_by_sid[s.session_id] = {
+      tabs = tabs_str,
+      panes = panes_str,
+      status = status or "",
+      git = (git_sub or ""):gsub("[\t\r\n]+", " "),
+    }
     items[i] = {
       session_id = s.session_id,
       status = status,
     }
   end
+
+  session_mru.write_picker_cache(picker_by_sid)
+
+  if #sessions <= 1 then return end
 
   local focused = (last_focused_sid and alive[last_focused_sid]) and last_focused_sid or nil
   session_mru.sort_by_switcher(items, {
@@ -85,7 +100,6 @@ local function sync_focused_session()
 end
 
 local state = {}
-local git_cache = {}
 local pending_timers = {}
 local local_host_id = git_info.local_host_id()
 local consecutive_errors = 0
@@ -149,10 +163,16 @@ local function update_sessions(target_sid)
     for sid in pairs(state) do
       if not alive[sid] then
         state[sid] = nil
+        session_cwd[sid] = nil
         if pending_timers[sid] then
           pending_timers[sid]:cancel()
           pending_timers[sid] = nil
         end
+      end
+    end
+    for sid in pairs(session_cwd) do
+      if not alive[sid] then
+        session_cwd[sid] = nil
       end
     end
     session_mru.prune(alive)
@@ -174,6 +194,7 @@ local function update_sessions(target_sid)
           table.insert(cwds, cwd)
         end
       end
+      session_cwd[t.session_id] = cwd
       table.insert(resolved, {
         session_id = t.session_id,
         current_label = current_label,
@@ -267,6 +288,7 @@ rex.on("session_destroyed", function(ctx, ev)
       pending_timers[sid] = nil
     end
     state[sid] = nil
+    session_cwd[sid] = nil
     schedule_order_sync(0.2)
   end
 end)

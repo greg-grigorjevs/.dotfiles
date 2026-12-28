@@ -1,6 +1,7 @@
 local M = {}
 
 M.MAX_ENTRIES = 200
+M.PICKER_CACHE_MAX_AGE = 60
 M.STATUS_PRIORITY = { blocked = 5, error = 4, working = 3, done = 2, idle = 1 }
 
 local rand_counter = 0
@@ -98,14 +99,20 @@ function M.read()
   return order
 end
 
-function M.write(order)
-  local path = M.state_path()
+function M.picker_cache_path()
+  local base = os.getenv("XDG_CACHE_HOME")
+  if not base or base == "" then
+    local home = os.getenv("HOME")
+    if not home or home == "" then return nil end
+    base = home .. "/.cache"
+  end
+  return base .. "/rex/session-picker.json"
+end
+
+local function write_json_file(path, payload)
   if not path then return false end
 
-  local ok, encoded = pcall(rex.json.encode, {
-    updated_at = os.time(),
-    order = order or {},
-  })
+  local ok, encoded = pcall(rex.json.encode, payload)
   if not ok or type(encoded) ~= "string" then return false end
 
   rand_counter = rand_counter + 1
@@ -133,6 +140,43 @@ function M.write(order)
     return false
   end
   return true
+end
+
+function M.read_picker_cache(max_age)
+  local path = M.picker_cache_path()
+  if not path then return nil end
+
+  local f = io.open(path, "rb")
+  if not f then return nil end
+  local raw = f:read("*a")
+  f:close()
+  if not raw or raw == "" then return nil end
+
+  local ok, data = pcall(rex.json.decode, raw)
+  if not ok or type(data) ~= "table" or type(data.by_session) ~= "table" then
+    return nil
+  end
+
+  local limit = (max_age == nil) and M.PICKER_CACHE_MAX_AGE or max_age
+  if type(data.updated_at) ~= "number" or (os.time() - data.updated_at) > limit then
+    return nil
+  end
+
+  return data.by_session
+end
+
+function M.write_picker_cache(by_session)
+  return write_json_file(M.picker_cache_path(), {
+    updated_at = os.time(),
+    by_session = by_session or {},
+  })
+end
+
+function M.write(order)
+  return write_json_file(M.state_path(), {
+    updated_at = os.time(),
+    order = order or {},
+  })
 end
 
 local function orders_equal(a, b)
@@ -327,6 +371,19 @@ function M.read_seen_receipts()
     end
   end
   return seen
+end
+
+function M.count_tabs_panes(view)
+  if not view then return "", "" end
+  local tabs = #(view.windows or {})
+  local panes = 0
+  for _, w in ipairs(view.windows or {}) do
+    for _, layer in ipairs(w.layers or {}) do
+      panes = panes + #(layer.blocks or {})
+    end
+  end
+  return string.format("%d %s", tabs, (tabs == 1) and "tab" or "tabs"),
+    string.format("%d %s", panes, (panes == 1) and "pane" or "panes")
 end
 
 function M.session_best_status(view, session_id, seen_receipts)
