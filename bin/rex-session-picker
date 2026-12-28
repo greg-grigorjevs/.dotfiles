@@ -3,6 +3,97 @@ set -euo pipefail
 
 export PATH="$HOME/.nix-profile/bin:/opt/homebrew/bin:/usr/local/bin:$HOME/.dotfiles/bin:$HOME/.local/bin:$PATH"
 
+resolve_rex() {
+    if [[ -n ${REX_BIN_DIR:-} && -x "${REX_BIN_DIR}/rex" ]]; then
+        printf '%s\n' "${REX_BIN_DIR}/rex"
+    elif command -v rex >/dev/null 2>&1; then
+        command -v rex
+    else
+        printf '%s\n' "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"
+    fi
+}
+
+preview_session() {
+    local session_id=${1:-}
+    if [[ -z "$session_id" ]]; then
+        exit 0
+    fi
+
+    local rex
+    rex=$(resolve_rex)
+
+    local info
+    info=$("$rex" session inspect "$session_id" --json 2>/dev/null) || {
+        printf '\033[90mUnable to inspect session %s\033[0m\n' "$session_id"
+        exit 0
+    }
+
+    local label win_count pane_count win_label block_id
+    IFS=$'\t' read -r label win_count pane_count win_label block_id < <(
+        jq -r '
+            def is_term: .creator_name == "com.superlogical.terminal";
+            def is_not_picker: (.label // "") != "session_picker" and (.label // "") != "sessionizer";
+            def pick_block($w):
+                [ $w.layers[]? | .blocks[]? | select(is_term and is_not_picker) ] as $all
+                | [ $w.layers[]? | select(.kind == "tiled") | .blocks[]? | select(is_term and is_not_picker) ] as $tiled
+                | ([ $all[] | select(.block_id == $w.focused_block_id) ][0]
+                    // $tiled[0]
+                    // $all[0]);
+
+            (.windows // []) as $wins
+            | (.active_window_id) as $awid
+            | ([$wins[] | select(.window_id == $awid)][0] // $wins[0]) as $aw
+            | (if $aw then pick_block($aw) else null end
+                // ([$wins[] | pick_block(.) | select(. != null)][0])) as $blk
+            | [
+                ((.label // "(unnamed)") | gsub("[\t\r\n]+"; " ")),
+                ($wins | length),
+                ([$wins[].layers[]?.blocks[]?] | length),
+                (($aw.label // "") | gsub("[\t\r\n]+"; " ")),
+                ($blk.block_id // "")
+            ]
+            | @tsv
+        ' <<< "$info"
+    )
+
+    local tabs_word="tabs"
+    [[ "$win_count" == "1" ]] && tabs_word="tab"
+    local panes_word="panes"
+    [[ "$pane_count" == "1" ]] && panes_word="pane"
+
+    printf '\033[1m%s\033[0m  \033[90m%s %s · %s %s' "$label" "$win_count" "$tabs_word" "$pane_count" "$panes_word"
+    if [[ -n "$win_label" ]]; then
+        printf ' · %s' "$win_label"
+    fi
+    printf '\033[0m\n'
+
+    local cols=${FZF_PREVIEW_COLUMNS:-80}
+    local sep
+    sep=$(printf '%*s' "$cols" '' | tr ' ' '─')
+    printf '\033[90m%s\033[0m\n' "$sep"
+
+    if [[ -z "$block_id" ]]; then
+        printf '\033[90m(no terminal block to preview)\033[0m\n'
+        exit 0
+    fi
+
+    local lines=${FZF_PREVIEW_LINES:-40}
+    local tail_lines=$((lines - 2))
+    if (( tail_lines < 5 )); then
+        tail_lines=5
+    fi
+
+    "$rex" capture -b "$block_id" --format=vt --trim 2>/dev/null \
+        | perl -pe 's/\r//g; s/\e\[(\d*)C/" " x ($1 || 1)/ge' \
+        | tail -n "$tail_lines" \
+        || printf '\033[90m(preview unavailable)\033[0m\n'
+}
+
+if [[ "${1:-}" == "--preview" ]]; then
+    preview_session "${2:-}"
+    exit 0
+fi
+
 list_file=${1:-}
 if [[ -z "$list_file" || ! -f "$list_file" ]]; then
     exit 0
@@ -10,6 +101,7 @@ fi
 
 trap 'rm -f "$list_file"' EXIT
 
+self="$0"
 selected=$(
     fzf \
         --ansi \
@@ -20,6 +112,8 @@ selected=$(
         --layout=reverse \
         --info=inline \
         --height=100% \
+        --preview="$self --preview {2}" \
+        --preview-window='right,55%,border-left,nowrap' \
         < "$list_file" \
     | cut -f2-
 ) || true
@@ -43,14 +137,7 @@ jq -n \
     | { updated_at: $now, order: .[0:200] }
     ' > "$state_file.tmp" && mv "$state_file.tmp" "$state_file"
 
-rex=""
-if [[ -n ${REX_BIN_DIR:-} && -x "${REX_BIN_DIR}/rex" ]]; then
-    rex="${REX_BIN_DIR}/rex"
-elif command -v rex >/dev/null 2>&1; then
-    rex=$(command -v rex)
-else
-    rex="/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"
-fi
+rex=$(resolve_rex)
 
 "$rex" do session.select "session_id=$selected" >/dev/null 2>&1 \
     || printf 'Failed to switch to Rex session %s. Enable Remote Control in Rex Settings -> General to auto-switch.\n' "$selected" >&2
