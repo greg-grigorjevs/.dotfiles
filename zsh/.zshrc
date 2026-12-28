@@ -54,6 +54,18 @@ alias kanatarestart="kanataoff && kanataon"
 alias nixrebuild="sudo /run/current-system/sw/bin/darwin-rebuild switch --flake ~/.dotfiles/nix#default --impure"
 
 # Functions
+macrebuild() {
+    local root
+    root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+    if [[ -x "$root/scripts/bundle.sh" ]]; then
+        "$root/scripts/bundle.sh" --run "$@"
+    elif [[ -x "$root/scripts/build-app.sh" ]]; then
+        "$root/scripts/build-app.sh" --run "$@"
+    else
+        print -u2 "No executable scripts/bundle.sh or scripts/build-app.sh found in $root"
+        return 1
+    fi
+}
 gswf() {
     # use git branch --all to dislay all branches
     git switch "$(git branch  | fzf --tac | tr -d '[:space:]')"
