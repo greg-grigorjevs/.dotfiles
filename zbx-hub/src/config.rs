@@ -12,6 +12,7 @@ pub struct HubConfig {
     pub snapshot_path: PathBuf,
     pub agents_dir: PathBuf,
     pub attachments_dir: PathBuf,
+    pub obsidian_vault: PathBuf,
     pub jira_url: String,
     pub jira_user: String,
     pub jira_keychain_service: String,
@@ -119,6 +120,15 @@ pub fn load_config_from_env(env: &HashMap<String, String>) -> HubConfig {
         snapshot_path: state_dir.join("snapshot.json"),
         agents_dir: state_dir.join("agents"),
         attachments_dir: state_dir.join("attachments"),
+        obsidian_vault: non_empty(env, "OBSIDIAN_VAULT")
+            .map(|p| expand_home(&p, &home))
+            .unwrap_or_else(|| {
+                home.join("Library")
+                    .join("Mobile Documents")
+                    .join("iCloud~md~obsidian")
+                    .join("Documents")
+                    .join("vault")
+            }),
         jira_url: trim_trailing_slash(
             &non_empty(env, "ZBX_JIRA_URL")
                 .unwrap_or_else(|| "https://support.zabbix.com".to_string()),

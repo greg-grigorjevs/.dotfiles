@@ -10,6 +10,7 @@ use ratatui_image::StatefulImage;
 use serde::{Deserialize, Serialize};
 use unicode_width::UnicodeWidthStr;
 
+use crate::agent_log::AgentLogEntry;
 use crate::types::{TaskRecord, TicketAttachment};
 use crate::ui::format::{agent_state_color, build_result_color, format_relative_time};
 use crate::ui::markdown::render_markdown_with_media;
@@ -208,6 +209,7 @@ pub fn render_task_detail(
     selected_version_index: usize,
     scroll: u16,
     now_ms_val: i64,
+    agent_logs: &[AgentLogEntry],
     mut inline_media: Option<InlineMediaCtx<'_>>,
 ) -> DetailRenderResult {
     let title = match task {
@@ -932,6 +934,48 @@ pub fn render_task_detail(
                         Line::styled(summary, Style::default().fg(theme::MUTED)),
                     ];
                     push_bordered_block(&mut content_lines, color, block_lines);
+                    content_lines.push(Line::raw(""));
+                }
+            }
+
+            content_lines.push(Line::raw(""));
+            content_lines.push(Line::styled(
+                format!("Agent Work Log ({})", agent_logs.len()),
+                Style::default()
+                    .fg(theme::ACCENT)
+                    .add_modifier(Modifier::BOLD),
+            ));
+            if agent_logs.is_empty() {
+                content_lines.push(Line::styled(
+                    "  No Obsidian agent work entries for this ticket yet.",
+                    Style::default().fg(theme::DIM),
+                ));
+            } else {
+                for entry in agent_logs {
+                    let ctx_prefix = match &entry.context {
+                        Some(ctx) if ctx != &task.key => format!(" [{ctx}]"),
+                        _ => String::new(),
+                    };
+                    let mut block_lines = vec![Line::styled(
+                        format!("{} {}{ctx_prefix}  {}", entry.date, entry.time, entry.summary),
+                        Style::default()
+                            .fg(theme::TEXT)
+                            .add_modifier(Modifier::BOLD),
+                    )];
+                    for note in &entry.notes {
+                        let is_rework = note.contains("Reworked:");
+                        let display_note = note.replace('*', "");
+                        let note_color = if is_rework {
+                            theme::YELLOW
+                        } else {
+                            theme::MUTED
+                        };
+                        block_lines.push(Line::styled(
+                            format!("  - {display_note}"),
+                            Style::default().fg(note_color),
+                        ));
+                    }
+                    push_bordered_block(&mut content_lines, theme::ACCENT, block_lines);
                     content_lines.push(Line::raw(""));
                 }
             }

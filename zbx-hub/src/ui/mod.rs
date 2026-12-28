@@ -35,6 +35,7 @@ use crate::actions::{
     open_lazygit_for_task,
     run_zb_worktree_versions, worktree_version_options, AttachmentOpenMode,
 };
+use crate::agent_log::{load_agent_logs, AgentLogEntry};
 use crate::config::HubConfig;
 use crate::db::{get_kv, mark_task_read, open_db, set_kv, touch_task_interacted};
 use crate::fuzzy::score_task;
@@ -265,6 +266,7 @@ pub struct AppState {
     pub attachment_preview_cache: HashMap<String, Result<CachedPreview, String>>,
     pub attachment_preview_inflight: HashSet<String>,
     pub worktree_picker: Option<WorktreePickerState>,
+    pub agent_logs: HashMap<String, Vec<AgentLogEntry>>,
     pub should_quit: bool,
 }
 
@@ -302,6 +304,7 @@ impl AppState {
             attachment_preview_cache: HashMap::new(),
             attachment_preview_inflight: HashSet::new(),
             worktree_picker: None,
+            agent_logs: HashMap::new(),
             should_quit: false,
         }
     }
@@ -557,6 +560,11 @@ pub fn render(frame: &mut Frame, state: &mut AppState) {
         None
     };
 
+    let selected_agent_logs: &[AgentLogEntry] = selected_task_ref
+        .and_then(|t| state.agent_logs.get(&t.key))
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+
     let detail_res = render_task_detail(
         frame,
         main_chunks[2],
@@ -565,6 +573,7 @@ pub fn render(frame: &mut Frame, state: &mut AppState) {
         state.selected_version_index,
         state.detail_scroll,
         state.now_ms_val,
+        selected_agent_logs,
         inline_media,
     );
     state.detail_content_area = detail_res.content_area;
@@ -1399,6 +1408,7 @@ fn close_attachment_picker(state: &mut AppState) {
 
 fn reload_from_db(db: &Connection, config: &HubConfig, state: &mut AppState) {
     state.now_ms_val = now_ms();
+    state.agent_logs = load_agent_logs(&config.obsidian_vault);
     if let Ok(next) = build_snapshot(db, config) {
         state.snapshot = next;
         if state.selected_key.is_none() {
@@ -1991,6 +2001,7 @@ pub fn run_tui(
 ) -> Result<(), String> {
     let initial = build_snapshot(db, config)?;
     let mut state = AppState::new(initial);
+    state.agent_logs = load_agent_logs(&config.obsidian_vault);
     if let Some(persisted) = load_ui_state(db) {
         state.apply_persisted_state(persisted);
     }
@@ -2371,6 +2382,7 @@ mod tests {
             snapshot_path: PathBuf::new(),
             agents_dir: PathBuf::new(),
             attachments_dir: PathBuf::new(),
+            obsidian_vault: PathBuf::new(),
             jira_url: String::new(),
             jira_user: String::new(),
             jira_keychain_service: String::new(),

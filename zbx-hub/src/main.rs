@@ -1,4 +1,5 @@
 mod actions;
+mod agent_log;
 mod config;
 mod db;
 mod domain;
