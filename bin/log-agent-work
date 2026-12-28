@@ -16,6 +16,7 @@ DEFAULT_VAULT = Path(
 )
 SECTION_HEADER = "## Agent Work"
 ENTRY_RE = re.compile(r"^- \*\*\d{2}:\d{2}\*\* ")
+TICKET_RE = re.compile(r"\b(ZBX(?:NEXT)?-\d+)\b", re.IGNORECASE)
 HEADING_RE = re.compile(r"^#{1,2} ")
 LOCK_PATH = Path("/tmp/log-agent-work.lock")
 
@@ -80,9 +81,20 @@ def write_lines_atomic(note_path: Path, lines: List[str]) -> None:
         raise
 
 
+def format_context(context: Optional[str]) -> str:
+    if not context:
+        return ""
+    cleaned = context.strip()
+    match = TICKET_RE.search(cleaned)
+    if match:
+        ticket_key = match.group(1).upper()
+        return f"[{cleaned}](zbx-hub://open/{ticket_key}) "
+    return f"`[{cleaned}]` "
+
+
 def cmd_add(note_path: Path, args: argparse.Namespace) -> int:
     time_str = args.time or datetime.datetime.now().strftime("%H:%M")
-    context_part = f"`[{args.context}]` " if args.context else ""
+    context_part = format_context(args.context)
     entry_lines = [f"- **{time_str}** {context_part}{args.summary.strip()}\n"]
     for note in args.note or []:
         cleaned = note.strip()

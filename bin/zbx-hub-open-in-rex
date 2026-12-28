@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+raw_input="${1:-}"
+if [[ -z "$raw_input" ]]; then
+  echo "Usage: $(basename "$0") <ZBX-KEY | zbx-hub://open/ZBX-KEY>" >&2
+  exit 2
+fi
+
+# Accept either a bare ticket key or a zbx-hub:// URL.
+key="$raw_input"
+key="${key#zbx-hub://open/}"
+key="${key#zbx-hub://ticket/}"
+key="${key#zbx-hub://focus/}"
+key="${key#zbx-hub://}"
+key="${key%%\?*}"
+key="${key%%\#*}"
+key="${key%%/*}"
+key="$(printf '%s' "$key" | tr '[:lower:]' '[:upper:]')"
+
+if [[ ! "$key" =~ ^ZBX(NEXT)?-[0-9]+$ ]]; then
+  echo "zbx-hub-open-in-rex: invalid ticket key '$raw_input'" >&2
+  exit 2
+fi
+
+find_rex() {
+  local candidate
+  for candidate in \
+    "${REX_BIN_DIR:-}/rex" \
+    "$(command -v rex 2>/dev/null || true)" \
+    "$HOME/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex" \
+    "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"
+  do
+    if [[ -n "$candidate" && -x "$candidate" ]]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+rex_bin="$(find_rex || true)"
+if [[ -z "$rex_bin" ]]; then
+  echo "zbx-hub-open-in-rex: rex CLI not found" >&2
+  exit 1
+fi
+
+zbx_hub_bin="$HOME/.dotfiles/bin/zbx-hub"
+state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/zbx-hub"
+mkdir -p "$state_dir"
+
+# Look for a running zbx-hub TUI pane in Rex, or fall back to a session labeled "zbx-hub".
+lua_script='
+local listed = rex.call("session.list")
+local fallback_session = nil
+for _, s in ipairs((listed and listed.sessions) or {}) do
+  local clean_label = (s.label or ""):gsub(" %[[^%[%]]+%]$", "")
+  if clean_label == "zbx-hub" and not fallback_session then
+    fallback_session = s.session_id
+  end
+  local v = rex.session.view { session_id = s.session_id }
+  if v then
+    for _, w in ipairs(v.windows or {}) do
+      for _, layer in ipairs(w.layers or {}) do
+        for _, blk in ipairs(layer.blocks or {}) do
+          if blk.creator_name == "com.superlogical.terminal" then
+            local proc = rex.block.call("com.superlogical.terminal", "process", {
+              session_id = s.session_id,
+              block_id = blk.block_id,
+            })
+            local fg_name = (proc and proc.foreground and tostring(proc.foreground.name or "")) or ""
+            if fg_name == "zbx-hub" then
+              return {
+                found = true,
+                session_id = s.session_id,
+                window_id = w.window_id,
+              }
+            end
+          end
+        end
+      end
+    end
+  end
+end
+return { found = false, fallback_session = fallback_session }
+'
+
+raw="$("$rex_bin" do --autostart=false --json -e "$lua_script" 2>/dev/null || printf '{}')"
+found="false"
+session_id=""
+window_id=""
+fallback_session=""
+
+if command -v jq >/dev/null 2>&1; then
+  found="$(printf '%s\n' "$raw" | jq -r '.found // .result.found // false')"
+  session_id="$(printf '%s\n' "$raw" | jq -r '.session_id // .result.session_id // empty')"
+  window_id="$(printf '%s\n' "$raw" | jq -r '.window_id // .result.window_id // empty')"
+  fallback_session="$(printf '%s\n' "$raw" | jq -r '.fallback_session // .result.fallback_session // empty')"
+fi
+
+if [[ "$found" == "true" && -n "$session_id" ]]; then
+  tmp_file="$(mktemp "$state_dir/.select-ticket.XXXXXX")"
+  printf '%s\n' "$key" > "$tmp_file"
+  mv -f "$tmp_file" "$state_dir/select-ticket"
+
+  "$rex_bin" do session.select "session_id=$session_id" >/dev/null 2>&1 || true
+  if [[ -n "$window_id" ]]; then
+    "$rex_bin" window focus "$window_id" -s "$session_id" >/dev/null 2>&1 || true
+  fi
+  open -a Rex >/dev/null 2>&1 || true
+  exit 0
+fi
+
+# Not running yet: open in the zbx-hub session (or create one).
+target_session="$fallback_session"
+if [[ -z "$target_session" ]]; then
+  created="$("$rex_bin" new "zbx-hub" -c "$HOME/.dotfiles/zbx-hub" --json)"
+  target_session="$(printf '%s\n' "$created" | jq -er '.session_id')"
+fi
+
+"$rex_bin" window new "zbx-hub" -s "$target_session" -c "$HOME/.dotfiles/zbx-hub" -- "$zbx_hub_bin" open "$key" >/dev/null
+"$rex_bin" do session.select "session_id=$target_session" >/dev/null 2>&1 || true
+open -a Rex >/dev/null 2>&1 || true

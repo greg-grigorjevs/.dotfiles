@@ -43,6 +43,7 @@ Commands:\n\
   json                Print current HubSnapshot JSON to stdout\n\
   status              Print one-line summary of cached tasks and sync health\n\
   mark-read <KEY>     Mark ticket comments/status/PRs as read\n\
+  open <KEY>          Launch TUI with a ticket pre-selected\n\
   focus <KEY> [VER]   Focus (or create) workspace for a ticket\n\
   -h, --help          Show this help\n",
     );
@@ -67,7 +68,7 @@ fn run() -> i32 {
     };
 
     let Some(cmd) = subcommand else {
-        if let Err(err) = ui::run_tui(&db, &config) {
+        if let Err(err) = ui::run_tui(&db, &config, None) {
             eprintln!("zbx-hub: {err}");
             return 1;
         }
@@ -213,6 +214,18 @@ fn run() -> i32 {
                 return 1;
             }
             write_stdout(&format!("Marked {key} read\n"));
+            0
+        }
+        "open" => {
+            let Some(key) = args.get(1).map(|s| s.trim().to_uppercase()).filter(|s| !s.is_empty())
+            else {
+                eprintln!("Usage: zbx-hub open <KEY>");
+                return 2;
+            };
+            if let Err(err) = ui::run_tui(&db, &config, Some(&key)) {
+                eprintln!("zbx-hub: {err}");
+                return 1;
+            }
             0
         }
         "focus" => {

@@ -346,6 +346,24 @@ impl AppState {
         *self.list_state.offset_mut() = 0;
     }
 
+    pub fn select_ticket_key(&mut self, raw_key: &str) -> bool {
+        let key = raw_key.trim().to_uppercase();
+        if key.is_empty() || !self.snapshot.tasks.iter().any(|t| t.key == key) {
+            return false;
+        }
+        if !self.filtered_tasks().iter().any(|t| t.key == key) {
+            self.query.clear();
+            self.search_focused = false;
+            self.filter_mode = FilterMode::All;
+        }
+        self.selected_key = Some(key);
+        self.selected_version_index = 0;
+        self.detail_scroll = 0;
+        self.attachment_picker_open = false;
+        self.worktree_picker = None;
+        true
+    }
+
     pub fn show_toast(&mut self, message: impl Into<String>, is_error: bool) {
         self.toast = Some(Toast {
             message: message.into(),
@@ -1966,12 +1984,28 @@ fn save_ui_state(db: &Connection, state: &AppState) -> Result<(), String> {
     set_kv(db, UI_STATE_KV_KEY, &state.persisted_state(), now_ms())
 }
 
-pub fn run_tui(db: &Connection, config: &HubConfig) -> Result<(), String> {
+pub fn run_tui(
+    db: &Connection,
+    config: &HubConfig,
+    initial_ticket: Option<&str>,
+) -> Result<(), String> {
     let initial = build_snapshot(db, config)?;
     let mut state = AppState::new(initial);
     if let Some(persisted) = load_ui_state(db) {
         state.apply_persisted_state(persisted);
     }
+    let mut pending_ticket = initial_ticket
+        .map(|s| s.trim().to_uppercase())
+        .filter(|s| !s.is_empty());
+    if let Some(ref key) = pending_ticket {
+        if state.select_ticket_key(key) {
+            state.show_toast(format!("Opened {key}"), false);
+            pending_ticket = None;
+        } else {
+            state.show_toast(format!("{key} not in cache yet — syncing..."), false);
+        }
+    }
+    let select_ticket_path = config.db_path.parent().map(|p| p.join("select-ticket"));
     let mut guard = TerminalGuard::init().map_err(|e| format!("Failed to init terminal: {e}"))?;
     if let Ok(picker) = Picker::from_query_stdio() {
         state.image_picker = picker;
@@ -1979,10 +2013,11 @@ pub fn run_tui(db: &Connection, config: &HubConfig) -> Result<(), String> {
 
     let (tx, rx) = mpsc::channel::<AppEvent>();
 
-    let needs_initial_sync = match state.snapshot.last_sync_at {
-        None => true,
-        Some(ts) => now_ms() - ts > config.sync_interval_ms as i64,
-    };
+    let needs_initial_sync = pending_ticket.is_some()
+        || match state.snapshot.last_sync_at {
+            None => true,
+            Some(ts) => now_ms() - ts > config.sync_interval_ms as i64,
+        };
     if needs_initial_sync {
         spawn_sync(config, &tx, &mut state, false);
     }
@@ -2008,6 +2043,12 @@ pub fn run_tui(db: &Connection, config: &HubConfig) -> Result<(), String> {
                         Ok(next) => {
                             let count = next.tasks.len();
                             state.snapshot = next;
+                            if let Some(ref key) = pending_ticket {
+                                if state.select_ticket_key(key) {
+                                    state.show_toast(format!("Opened {key}"), false);
+                                    pending_ticket = None;
+                                }
+                            }
                             if state.selected_key.is_none() {
                                 state.selected_key =
                                     state.snapshot.tasks.first().map(|t| t.key.clone());
@@ -2066,6 +2107,23 @@ pub fn run_tui(db: &Connection, config: &HubConfig) -> Result<(), String> {
                             }
                             state.show_toast(err, true);
                         }
+                    }
+                }
+            }
+        }
+
+        if let Some(ref path) = select_ticket_path {
+            if let Ok(raw) = std::fs::read_to_string(path) {
+                let _ = std::fs::remove_file(path);
+                let key = raw.trim().to_uppercase();
+                if !key.is_empty() {
+                    if state.select_ticket_key(&key) {
+                        state.show_toast(format!("Opened {key}"), false);
+                        pending_ticket = None;
+                    } else {
+                        pending_ticket = Some(key.clone());
+                        state.show_toast(format!("{key} not in cache yet — syncing..."), false);
+                        spawn_sync(config, &tx, &mut state, false);
                     }
                 }
             }
