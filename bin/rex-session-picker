@@ -1,0 +1,56 @@
+#!/bin/bash
+set -euo pipefail
+
+export PATH="$HOME/.nix-profile/bin:/opt/homebrew/bin:/usr/local/bin:$HOME/.dotfiles/bin:$HOME/.local/bin:$PATH"
+
+list_file=${1:-}
+if [[ -z "$list_file" || ! -f "$list_file" ]]; then
+    exit 0
+fi
+
+trap 'rm -f "$list_file"' EXIT
+
+selected=$(
+    fzf \
+        --ansi \
+        --delimiter='\t' \
+        --with-nth=1 \
+        --header-lines=1 \
+        --prompt='Switch Session > ' \
+        --layout=reverse \
+        --info=inline \
+        --height=100% \
+        < "$list_file" \
+    | cut -f2-
+) || true
+
+if [[ -z "${selected:-}" ]]; then
+    exit 0
+fi
+
+# Keep session_mru.lua ordering in sync.
+state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/rex"
+state_file="$state_dir/session-mru.json"
+mkdir -p "$state_dir"
+jq -n \
+    --arg next "$selected" \
+    --argjson now "$(date +%s)" \
+    --slurpfile existing <(if [[ -f "$state_file" ]]; then cat "$state_file"; else printf '{"order":[]}'; fi) \
+    '
+    ($existing[0].order // []) as $old
+    | ([$next] + $old)
+    | reduce .[] as $id ([]; if ($id != "") and (index($id) == null) then . + [$id] else . end)
+    | { updated_at: $now, order: .[0:200] }
+    ' > "$state_file.tmp" && mv "$state_file.tmp" "$state_file"
+
+rex=""
+if [[ -n ${REX_BIN_DIR:-} && -x "${REX_BIN_DIR}/rex" ]]; then
+    rex="${REX_BIN_DIR}/rex"
+elif command -v rex >/dev/null 2>&1; then
+    rex=$(command -v rex)
+else
+    rex="/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"
+fi
+
+"$rex" do session.select "session_id=$selected" >/dev/null 2>&1 \
+    || printf 'Failed to switch to Rex session %s. Enable Remote Control in Rex Settings -> General to auto-switch.\n' "$selected" >&2

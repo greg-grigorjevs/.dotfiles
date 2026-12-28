@@ -68,8 +68,8 @@ rex.bind("ctrl+a>shift+t", "client.tab.rename")
 rex.bind("ctrl+a>,", "client.tab.rename")
 
 -- Workspaces (Sessions)
-rex.bind("ctrl+a>w", "session.switch")
-rex.bind("ctrl+a>s", "session.switch")
+rex.bind("ctrl+a>w", "session_picker")
+rex.bind("ctrl+a>s", "session_picker")
 rex.bind("ctrl+a>shift+c", "session.new")
 rex.bind("ctrl+a>shift+w", "session.rename")
 rex.bind("ctrl+a>shift+d", "session.close")
@@ -84,7 +84,7 @@ rex.bind("ctrl+a>ctrl+s", "client.config.reload")
 rex.bind("ctrl+a>shift+r", "client.config.reload")
 rex.bind("ctrl+a>shift+s", "client.settings")
 rex.bind("ctrl+a>shift+e", "pane.rename")
-rex.bind("ctrl+a>g", "session.switch")
+rex.bind("ctrl+a>g", "session_picker")
 rex.bind("ctrl+a>b", "client.sidebar.toggle")
 for i = 1, 9 do
   rex.bind("ctrl+a>" .. i, "client.tab.goto", { index = i })
@@ -702,6 +702,34 @@ rex.action {
   name  = "session_picker",
   title = "Switch Session…",
   run   = function(ctx, args)
+    local view = rex.session.view {}
+    if not view or not view.active_window_id then return end
+
+    local win
+    for _, w in ipairs(view.windows or {}) do
+      if w.window_id == view.active_window_id then
+        win = w
+        break
+      end
+    end
+    if not win then return end
+
+    for _, layer in ipairs(win.layers or {}) do
+      if layer.kind == "floating" then
+        for _, blk in ipairs(layer.blocks or {}) do
+          if blk.label == "session_picker" then
+            local _, serr = rex.session.set_layer_state {
+              layer_id = layer.layer_id,
+              state = "normal",
+              focus = true,
+            }
+            if serr ~= nil then error(serr, 0) end
+            return
+          end
+        end
+      end
+    end
+
     local listed = rex.call("session.list")
     if not listed or not listed.sessions then return end
 
@@ -717,15 +745,66 @@ rex.action {
     end
     listed.sessions = session_mru.sort_sessions(listed.sessions, order)
 
+    local function parse_rfc3339_utc(str)
+      if type(str) ~= "string" then return nil end
+      local y, mo, d, h, mi, s, rest = str:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)[T ](%d%d):(%d%d):(%d%d)(.*)$")
+      if not y then return nil end
+      y, mo, d, h, mi, s = tonumber(y), tonumber(mo), tonumber(d), tonumber(h), tonumber(mi), tonumber(s)
+      local tz = rest:match("([Zz%+%-][%d:]*)$") or "Z"
+      local offset = 0
+      if tz ~= "Z" and tz ~= "z" and tz ~= "" then
+        local sign, th, tm = tz:match("^([%+%-])(%d%d):?(%d%d)$")
+        if sign then
+          offset = (tonumber(th) * 3600 + tonumber(tm) * 60) * ((sign == "+") and 1 or -1)
+        end
+      end
+      local yy = y - (mo <= 2 and 1 or 0)
+      local era = math.floor(yy / 400)
+      local yoe = yy - era * 400
+      local doy = math.floor((153 * (mo + (mo > 2 and -3 or 9)) + 2) / 5) + d - 1
+      local doe = yoe * 365 + math.floor(yoe / 4) - math.floor(yoe / 100) + doy
+      local days = era * 146097 + doe - 719468
+      return days * 86400 + h * 3600 + mi * 60 + s - offset
+    end
+
+    local function read_seen_receipts()
+      local seen = {}
+      local res = rex.exec(
+        { "/bin/sh", "-c", "defaults export com.superlogical.rex - | plutil -extract 'Workspace\\.programActivitySeen.receipts' xml1 -o - -" },
+        { timeout = 1, stderr = false }
+      )
+      if not res or not res.ok or type(res.stdout) ~= "string" then
+        return seen
+      end
+      for dict in res.stdout:gmatch("<dict>(.-)</dict>") do
+        local blk = dict:match("<key>block</key>%s*<string>(.-)</string>")
+        local dt = dict:match("<key>date</key>%s*<date>(.-)</date>")
+        local rec = dict:match("<key>record</key>%s*<string>(.-)</string>") or ""
+        if blk and dt then
+          local ep = parse_rfc3339_utc(dt)
+          if ep then
+            local k = blk .. "\0" .. rec
+            if not seen[k] or ep > seen[k] then
+              seen[k] = ep
+            end
+          end
+        end
+      end
+      return seen
+    end
+
+    local seen_receipts = read_seen_receipts()
     local host_id = git_info.local_host_id()
     local entries = {}
     local cwds = {}
 
     for _, s in ipairs(listed.sessions) do
-      local prefix = (s.session_id == ctx.session_id) and "* " or ""
+      local prefix = (s.session_id == ctx.session_id) and "* " or "  "
       local label = (s.label ~= nil and s.label ~= "") and s.label or "(unnamed)"
 
-      local detail = nil
+      local tabs_str = ""
+      local panes_str = ""
+      local status_str = ""
       local cwd = nil
       local v = rex.session.view { session_id = s.session_id }
       if v then
@@ -744,10 +823,19 @@ rex.action {
                 })
                 if st and st.records then
                   for _, r in ipairs(st.records) do
-                    local prio = STATUS_PRIORITY[r.state] or 0
+                    local state = r.state
+                    local prio = STATUS_PRIORITY[state] or 0
+                    if state == "done" then
+                      local updated_ep = parse_rfc3339_utc(r.updated_at)
+                      local seen_ep = seen_receipts[blk.block_id .. "\0" .. (r.id or "")]
+                      if updated_ep and (not seen_ep or updated_ep > seen_ep) then
+                        state = "done ●"
+                        prio = 2.5
+                      end
+                    end
                     if prio > best_prio then
                       best_prio = prio
-                      best_status = r.state
+                      best_status = state
                     end
                   end
                 end
@@ -755,12 +843,9 @@ rex.action {
             end
           end
         end
-        local tab_word = (tabs == 1) and "tab" or "tabs"
-        local pane_word = (panes == 1) and "pane" or "panes"
-        detail = string.format("%d %s · %d %s", tabs, tab_word, panes, pane_word)
-        if best_status then
-          detail = detail .. " · " .. best_status
-        end
+        tabs_str = string.format("%d %s", tabs, (tabs == 1) and "tab" or "tabs")
+        panes_str = string.format("%d %s", panes, (panes == 1) and "pane" or "panes")
+        status_str = best_status or ""
 
         local primary = git_info.session_primary_block(v)
         if primary and (not host_id or primary.host_id == host_id) then
@@ -773,35 +858,132 @@ rex.action {
 
       table.insert(entries, {
         id = s.session_id,
-        title = prefix .. git_info.strip_label_suffix(label),
-        detail = detail,
+        title = (prefix .. git_info.strip_label_suffix(label)):gsub("[\t\r\n]+", " "),
+        tabs = tabs_str,
+        panes = panes_str,
+        status = status_str,
         cwd = cwd,
       })
     end
+
+    for i, e in ipairs(entries) do
+      e.orig_idx = i
+      if e.id == ctx.session_id then
+        e.bucket = 3
+      elseif e.status == "done ●" or e.status == "blocked" then
+        e.bucket = 1
+      else
+        e.bucket = 2
+      end
+    end
+    table.sort(entries, function(a, b)
+      if a.bucket ~= b.bucket then
+        return a.bucket < b.bucket
+      end
+      return a.orig_idx < b.orig_idx
+    end)
 
     local git_by_cwd = git_info.read_cache()
     if not git_by_cwd then
       git_by_cwd = git_info.fetch_many(cwds, 0.25)
     end
-    local items = {}
-    for _, e in ipairs(entries) do
-      table.insert(items, {
-        id = e.id,
-        title = e.title,
-        subtitle = e.cwd and git_info.format_picker_subtitle(git_by_cwd[e.cwd]) or nil,
-        detail = e.detail,
-        icon = "terminal",
-      })
+
+    local function utf8_width(str)
+      if utf8 and utf8.len then
+        return utf8.len(str) or #str
+      end
+      local _, count = str:gsub("[^\128-\191]", "")
+      return count
     end
 
-    local chosen = rex.ui.pick {
-      title = "Switch Session",
-      placeholder = "Filter sessions…",
-      items = items,
+    local function pad_right(str, width)
+      local w = utf8_width(str)
+      if w >= width then return str end
+      return str .. string.rep(" ", width - w)
+    end
+
+    local h_title, h_git, h_tabs, h_panes, h_status = "  SESSION", "GIT", "TABS", "PANES", "STATUS"
+    local has_git, has_tabs, has_panes, has_status = false, false, false, false
+    local w_title, w_git, w_tabs, w_panes = utf8_width(h_title), 0, 0, 0
+    for _, e in ipairs(entries) do
+      local subtitle = e.cwd and git_info.format_picker_subtitle(git_by_cwd[e.cwd]) or ""
+      e.git = (subtitle or ""):gsub("[\t\r\n]+", " ")
+      if e.git ~= "" then has_git = true end
+      if e.tabs ~= "" then has_tabs = true end
+      if e.panes ~= "" then has_panes = true end
+      if e.status ~= "" then has_status = true end
+      w_title = math.max(w_title, utf8_width(e.title))
+      w_git = math.max(w_git, utf8_width(e.git))
+      w_tabs = math.max(w_tabs, utf8_width(e.tabs))
+      w_panes = math.max(w_panes, utf8_width(e.panes))
+    end
+    if has_git then w_git = math.max(w_git, utf8_width(h_git)) end
+    if has_tabs then w_tabs = math.max(w_tabs, utf8_width(h_tabs)) end
+    if has_panes then w_panes = math.max(w_panes, utf8_width(h_panes)) end
+
+    local STATUS_COLORS = {
+      blocked  = "\27[33m",
+      error    = "\27[31m",
+      working  = "\27[36m",
+      ["done ●"] = "\27[1;32m",
+      done     = "\27[32m",
+      idle     = "\27[90m",
     }
-    if chosen ~= nil then
-      session_mru.touch(chosen, alive)
-      rex.client.queue("session.select", { session_id = chosen })
+
+    local function format_row(title, git, tabs, panes, status, colorize)
+      local git_cell = pad_right(git, w_git)
+      if colorize then
+        git_cell = git_cell:gsub("(↑%d+)", "\27[32m%1\27[0m")
+        git_cell = git_cell:gsub("(%*)", "\27[33m%1\27[0m")
+      end
+      local cols = { pad_right(title, w_title) }
+      if has_git then
+        table.insert(cols, git_cell)
+      end
+      if has_tabs then
+        table.insert(cols, pad_right(tabs, w_tabs))
+      end
+      if has_panes then
+        table.insert(cols, pad_right(panes, w_panes))
+      end
+      if has_status and status ~= "" then
+        local color = colorize and STATUS_COLORS[status] or nil
+        if color then
+          table.insert(cols, color .. status .. "\27[0m")
+        else
+          table.insert(cols, status)
+        end
+      end
+      return table.concat(cols, "   "):gsub("%s+$", "")
+    end
+
+    local lines = { format_row(h_title, h_git, h_tabs, h_panes, h_status, false) .. "\t" }
+    for _, e in ipairs(entries) do
+      table.insert(lines, format_row(e.title, e.git, e.tabs, e.panes, e.status, true) .. "\t" .. e.id)
+    end
+
+    local tmp = os.tmpname()
+    local f, ferr = io.open(tmp, "wb")
+    if not f then error(ferr or "failed to create temp file", 0) end
+    f:write(table.concat(lines, "\n") .. "\n")
+    f:close()
+
+    local home = os.getenv("HOME")
+    local _, lerr = rex.session.new_layer {
+      window_id = win.window_id,
+      bounds = { 0.1, 0.1, 0.8, 0.8 },
+      focus = true,
+      layout = rex.layout.block {
+        flavor = "com.superlogical.terminal.shell",
+        label = "session_picker",
+        options = {
+          command = { home .. "/.dotfiles/bin/rex-session-picker", tmp },
+        },
+      },
+    }
+    if lerr ~= nil then
+      os.remove(tmp)
+      error(lerr, 0)
     end
   end,
 }
