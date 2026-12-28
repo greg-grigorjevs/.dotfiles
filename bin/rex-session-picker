@@ -83,7 +83,7 @@ preview_session() {
         tail_lines=5
     fi
 
-    "$rex" capture -b "$block_id" --format=vt --trim 2>/dev/null \
+    "$rex" capture -s "$session_id" -b "$block_id" --format=vt --trim 2>/dev/null \
         | perl -pe 's/\r//g; s/\e\[(\d*)C/" " x ($1 || 1)/ge' \
         | tail -n "$tail_lines" \
         || printf '\033[90m(preview unavailable)\033[0m\n'
@@ -113,7 +113,7 @@ selected=$(
         --info=inline \
         --height=100% \
         --preview="$self --preview {2}" \
-        --preview-window='right,55%,border-left,nowrap' \
+        --preview-window='down,55%,border-top,nowrap' \
         < "$list_file" \
     | cut -f2-
 ) || true
