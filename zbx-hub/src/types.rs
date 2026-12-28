@@ -301,6 +301,8 @@ pub struct Ticket {
     pub priority: String,
     pub assignee: String,
     pub fix_versions: Vec<String>,
+    #[serde(default)]
+    pub affected_versions: Vec<String>,
     pub is_assigned: bool,
     pub is_watched: bool,
     pub updated_at: String,
@@ -417,6 +419,8 @@ pub struct TaskRecord {
     pub priority: String,
     pub assignee: String,
     pub fix_versions: Vec<String>,
+    #[serde(default)]
+    pub affected_versions: Vec<String>,
     pub relations: Vec<TicketRelation>,
     pub jira_url: String,
     pub ticket: Option<Ticket>,

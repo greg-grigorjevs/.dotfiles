@@ -2070,6 +2070,7 @@ mod tests {
             priority: "Major".to_string(),
             assignee: "ggrigorjevs".to_string(),
             fix_versions: vec!["7.0".to_string(), "8.0".to_string()],
+            affected_versions: vec!["6.0".to_string(), "7.0".to_string()],
             is_assigned: true,
             is_watched: false,
             updated_at: "2026-12-18T10:00:00.000+0200".to_string(),
@@ -2103,6 +2104,7 @@ mod tests {
             priority: ticket.priority.clone(),
             assignee: ticket.assignee.clone(),
             fix_versions: ticket.fix_versions.clone(),
+            affected_versions: ticket.affected_versions.clone(),
             relations: vec![TicketRelation::Assigned, TicketRelation::Local],
             jira_url: "https://support.zabbix.com/browse/ZBX-28001".to_string(),
             unread_comments: ticket.comments.clone(),
@@ -2205,6 +2207,30 @@ mod tests {
                 terminal
                     .draw(|f| render(f, &mut state))
                     .expect("render should succeed");
+                if w == 120 {
+                    let text: String = (0..h)
+                        .map(|y| {
+                            (0..w)
+                                .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                                .collect::<String>()
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    assert!(
+                        text.contains("Fix versions: 7.0, 8.0"),
+                        "missing Fix versions in header on {tab:?}"
+                    );
+                    assert!(
+                        text.contains("Affected versions: 6.0, 7.0"),
+                        "missing Affected versions in header on {tab:?}"
+                    );
+                    let fix_pos = text.find("Fix versions:").unwrap();
+                    let tab_pos = text.find("[1] Overview").unwrap();
+                    assert!(
+                        fix_pos < tab_pos,
+                        "expected Fix versions in header above tab bar on {tab:?}"
+                    );
+                }
             }
         }
     }

@@ -109,6 +109,7 @@ struct SearchHit {
     priority: String,
     assignee: String,
     fix_versions: Vec<String>,
+    affected_versions: Vec<String>,
     updated_at: String,
     is_assigned: bool,
     is_watched: bool,
@@ -147,7 +148,7 @@ fn run_jql_search(
             .append_pair("jql", jql)
             .append_pair(
                 "fields",
-                "summary,status,issuetype,priority,assignee,fixVersions,updated",
+                "summary,status,issuetype,priority,assignee,fixVersions,versions,updated",
             )
             .append_pair("startAt", &start_at.to_string())
             .append_pair("maxResults", "100");
@@ -175,6 +176,19 @@ fn run_jql_search(
     Ok(all_issues)
 }
 
+fn parse_version_names(fields: Option<&serde_json::Map<String, Value>>, key: &str) -> Vec<String> {
+    let mut versions = Vec::new();
+    if let Some(arr) = fields.and_then(|f| f.get(key)).and_then(Value::as_array) {
+        for v in arr {
+            let name = field_name(Some(v));
+            if !name.is_empty() {
+                versions.push(name);
+            }
+        }
+    }
+    versions
+}
+
 fn parse_search_hit(
     issue: &serde_json::Map<String, Value>,
     is_assigned: bool,
@@ -186,18 +200,8 @@ fn parse_search_hit(
     }
     let fields = issue.get("fields").and_then(Value::as_object);
 
-    let mut fix_versions = Vec::new();
-    if let Some(arr) = fields
-        .and_then(|f| f.get("fixVersions"))
-        .and_then(Value::as_array)
-    {
-        for v in arr {
-            let name = field_name(Some(v));
-            if !name.is_empty() {
-                fix_versions.push(name);
-            }
-        }
-    }
+    let fix_versions = parse_version_names(fields, "fixVersions");
+    let affected_versions = parse_version_names(fields, "versions");
 
     let status_raw = field_name(fields.and_then(|f| f.get("status")));
     let assignee_raw = field_name(fields.and_then(|f| f.get("assignee")));
@@ -218,6 +222,7 @@ fn parse_search_hit(
             assignee_raw
         },
         fix_versions,
+        affected_versions,
         updated_at: as_str(fields.and_then(|f| f.get("updated"))).to_string(),
         is_assigned,
         is_watched,
@@ -421,6 +426,7 @@ pub fn collect_jira_tickets(
                     priority: hit.priority.clone(),
                     assignee: hit.assignee.clone(),
                     fix_versions: hit.fix_versions.clone(),
+                    affected_versions: hit.affected_versions.clone(),
                     is_assigned: hit.is_assigned,
                     is_watched: hit.is_watched,
                     updated_at: hit.updated_at.clone(),
@@ -454,6 +460,7 @@ pub fn collect_jira_tickets(
                     priority: hit.priority.clone(),
                     assignee: hit.assignee.clone(),
                     fix_versions: hit.fix_versions.clone(),
+                    affected_versions: hit.affected_versions.clone(),
                     is_assigned: hit.is_assigned,
                     is_watched: hit.is_watched,
                     updated_at: hit.updated_at.clone(),
@@ -475,6 +482,7 @@ pub fn collect_jira_tickets(
                     priority: hit.priority.clone(),
                     assignee: hit.assignee.clone(),
                     fix_versions: hit.fix_versions.clone(),
+                    affected_versions: hit.affected_versions.clone(),
                     is_assigned: hit.is_assigned,
                     is_watched: hit.is_watched,
                     updated_at: hit.updated_at.clone(),

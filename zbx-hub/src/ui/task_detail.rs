@@ -259,8 +259,40 @@ pub fn render_task_detail(
     );
     let summary_lines = count_wrapped_lines(std::slice::from_ref(&summary_line), header_text_width).clamp(1, 6);
     let summary_para = Paragraph::new(summary_line).wrap(Wrap { trim: false });
-    // summary + meta line + tab bar line + bottom border
-    let header_height = summary_lines + 3;
+
+    let versions_line = if !task.fix_versions.is_empty() || !task.affected_versions.is_empty() {
+        let mut spans: Vec<Span<'static>> = Vec::new();
+        if !task.fix_versions.is_empty() {
+            spans.push(Span::styled("Fix versions: ", Style::default().fg(theme::DIM)));
+            spans.push(Span::styled(
+                task.fix_versions.join(", "),
+                Style::default().fg(theme::MUTED),
+            ));
+        }
+        if !task.affected_versions.is_empty() {
+            if !spans.is_empty() {
+                spans.push(Span::raw("  "));
+            }
+            spans.push(Span::styled(
+                "Affected versions: ",
+                Style::default().fg(theme::DIM),
+            ));
+            spans.push(Span::styled(
+                task.affected_versions.join(", "),
+                Style::default().fg(theme::MUTED),
+            ));
+        }
+        Some(Line::from(spans))
+    } else {
+        None
+    };
+    let version_lines = versions_line
+        .as_ref()
+        .map(|l| count_wrapped_lines(std::slice::from_ref(l), header_text_width).clamp(1, 3))
+        .unwrap_or(0);
+
+    // summary + meta line + optional versions line + tab bar line + bottom border
+    let header_height = summary_lines + version_lines + 3;
 
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -282,6 +314,7 @@ pub fn render_task_detail(
         .constraints([
             Constraint::Length(summary_lines.min(header_inner.height)),
             Constraint::Length(1),
+            Constraint::Length(version_lines),
             Constraint::Length(1),
         ])
         .split(header_inner);
@@ -370,6 +403,10 @@ pub fn render_task_detail(
     }
     frame.render_widget(Paragraph::new(Line::from(meta_spans)), header_rows[1]);
 
+    if let Some(line) = versions_line {
+        frame.render_widget(Paragraph::new(line).wrap(Wrap { trim: false }), header_rows[2]);
+    }
+
     // Tab bar line
     let tab1_label = "[1] Overview".to_string();
     let tab2_label = format!(
@@ -394,7 +431,7 @@ pub fn render_task_detail(
             .add_modifier(Modifier::BOLD)
     };
 
-    let tab_row = header_rows[2];
+    let tab_row = header_rows[3];
     let t1_x = tab_row.x;
     let t1_w = tab1_label.width() as u16;
     let t2_x = t1_x.saturating_add(t1_w).saturating_add(2);
@@ -487,14 +524,6 @@ pub fn render_task_detail(
                     }
                     content_lines.push(Line::raw(""));
                 }
-            }
-
-            if !task.fix_versions.is_empty() {
-                content_lines.push(Line::styled(
-                    format!("Fix versions: {}", task.fix_versions.join(", ")),
-                    Style::default().fg(theme::MUTED),
-                ));
-                content_lines.push(Line::raw(""));
             }
 
             if !attachments.is_empty() {

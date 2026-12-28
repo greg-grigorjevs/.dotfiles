@@ -338,6 +338,10 @@ pub fn build_tasks(input: BuildTasksInput<'_>) -> Vec<TaskRecord> {
             .as_ref()
             .map(|t| t.fix_versions.clone())
             .unwrap_or_default();
+        let affected_versions = ticket
+            .as_ref()
+            .map(|t| t.affected_versions.clone())
+            .unwrap_or_default();
         let previous_seen_status = if status_changed {
             read_state.and_then(|rs| rs.last_seen_status.clone())
         } else {
@@ -352,6 +356,7 @@ pub fn build_tasks(input: BuildTasksInput<'_>) -> Vec<TaskRecord> {
             priority,
             assignee,
             fix_versions,
+            affected_versions,
             relations,
             jira_url,
             ticket,
@@ -409,6 +414,7 @@ mod tests {
                 priority: "Minor".to_string(),
                 assignee: "ggrigorjevs".to_string(),
                 fix_versions: vec!["7.0".to_string()],
+                affected_versions: Vec::new(),
                 is_assigned: true,
                 is_watched: false,
                 updated_at: "2026-12-18T10:00:00Z".to_string(),
@@ -427,6 +433,7 @@ mod tests {
                 priority: "Major".to_string(),
                 assignee: "ggrigorjevs".to_string(),
                 fix_versions: vec!["7.0".to_string(), "8.0".to_string()],
+                affected_versions: Vec::new(),
                 is_assigned: true,
                 is_watched: false,
                 updated_at: "2026-12-17T10:00:00Z".to_string(),

@@ -182,6 +182,7 @@ mod tests {
             priority: "Major".to_string(),
             assignee: config.jira_user,
             fix_versions: vec!["7.0".to_string(), "8.0".to_string()],
+            affected_versions: Vec::new(),
             relations: vec![TicketRelation::Assigned, TicketRelation::Local],
             jira_url: format!("https://support.zabbix.com/browse/{key}"),
             ticket: None,
