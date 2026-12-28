@@ -12,7 +12,9 @@ if [[ ! -d "$APP_BUNDLE" ]]; then
     exit 1
 fi
 
-IDENTITIES="$(security find-identity -v -p codesigning 2>/dev/null || true)"
+SECURITY="/usr/bin/security"
+CODESIGN="/usr/bin/codesign"
+IDENTITIES="$("$SECURITY" find-identity -v -p codesigning 2>/dev/null || true)"
 SIGN_IDENTITY="${CODESIGN_IDENTITY:-}"
 SIGN_LABEL=""
 
@@ -39,8 +41,8 @@ else
 fi
 
 echo "Signing $(basename "$APP_BUNDLE") with ${SIGN_LABEL}..."
-codesign --force --deep --sign "$SIGN_IDENTITY" "$APP_BUNDLE"
-codesign --verify --deep --strict "$APP_BUNDLE"
+"$CODESIGN" --force --deep --sign "$SIGN_IDENTITY" "$APP_BUNDLE"
+"$CODESIGN" --verify --deep --strict "$APP_BUNDLE"
 
 if [[ "$SIGN_IDENTITY" == "-" ]]; then
     echo "Tip: Signed ad-hoc, so macOS will reset Accessibility permission on rebuilds."
