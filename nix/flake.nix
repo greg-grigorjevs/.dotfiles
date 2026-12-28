@@ -28,6 +28,7 @@
           currentUser;
       homeDir = "/Users/${user}";
       system = "aarch64-darwin";
+      karabinerDriverVersion = "6.2.0";
 
       overlays = [
         (final: prev: {
@@ -43,7 +44,14 @@
         })
       ];
 
-      configuration = { pkgs, ... }: rec {
+      configuration = { pkgs, ... }:
+        let
+          karabinerDriver = pkgs.fetchurl {
+            url = "https://github.com/pqrs-org/Karabiner-DriverKit-VirtualHIDDevice/releases/download/v${karabinerDriverVersion}/Karabiner-DriverKit-VirtualHIDDevice-${karabinerDriverVersion}.pkg";
+            hash = "sha256-noxGI58HSBYSQeQkRIV5ASJOXIL1tYoXMd9McL8HNqg=";
+          };
+        in
+        rec {
         # List packages installed in system profile. To search by name, run:
         # $ nix-env -qaP | grep wget
         environment.systemPackages =
@@ -127,7 +135,7 @@
           # screensaver.askForPasswordDelay = 10;
         };
 
-        # Configure launchd to manage the Karabiner daemon from the nix store
+        # The pinned macOS installer provides the Karabiner daemon.
         launchd.daemons = {
           karabiner-daemon = {
             serviceConfig = {
@@ -157,9 +165,33 @@
 
         launchd.user.agents = { };
 
+        system.activationScripts.preActivation.text = ''
+          if [ -d /Applications/Karabiner-Elements.app ]; then
+            echo "Uninstall Karabiner-Elements first: its updater can replace the pinned VirtualHIDDevice driver." >&2
+            echo "See ~/.dotfiles/nix/README.md (Kanata driver)." >&2
+            exit 1
+          fi
+
+          karabinerPlist="/Library/Application Support/org.pqrs/Karabiner-DriverKit-VirtualHIDDevice/Applications/Karabiner-VirtualHIDDevice-Daemon.app/Contents/Info.plist"
+          if [ -e "$karabinerPlist" ]; then
+            karabinerVersion=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$karabinerPlist")
+            if [ "$karabinerVersion" != "${karabinerDriverVersion}" ]; then
+              echo "VirtualHIDDevice $karabinerVersion is installed; Kanata requires the pinned ${karabinerDriverVersion} driver." >&2
+              echo "Uninstall the existing driver and reboot before rebuilding. See ~/.dotfiles/nix/README.md (Kanata driver)." >&2
+              exit 1
+            fi
+          else
+            /usr/sbin/installer -pkg "${karabinerDriver}" -target /
+            karabinerVersion=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$karabinerPlist")
+            if [ "$karabinerVersion" != "${karabinerDriverVersion}" ]; then
+              echo "VirtualHIDDevice installation did not produce version ${karabinerDriverVersion}." >&2
+              exit 1
+            fi
+          fi
+        '';
+
         system.activationScripts.postActivation.text = ''
-          # Activate Karabiner VirtualHIDDevice
-          sudo /Applications/.Karabiner-VirtualHIDDevice-Manager.app/Contents/MacOS/Karabiner-VirtualHIDDevice-Manager activate || true
+          /Applications/.Karabiner-VirtualHIDDevice-Manager.app/Contents/MacOS/Karabiner-VirtualHIDDevice-Manager forceActivate
         '';
 
         # Homebrew needs to be installed on its own!
@@ -176,7 +208,6 @@
           "vlc"
           "transmission"
           "appcleaner"
-          "karabiner-elements"
           #  "microsoft-teams"
           #  "microsoft-outlook"
         ];
@@ -254,6 +285,7 @@
             ".config/rex".source = mkOutOfStoreSymlink "${homeDir}/.dotfiles/rex/.config/rex";
             ".hammerspoon".source = mkOutOfStoreSymlink "${homeDir}/.dotfiles/hammerspoon/.hammerspoon";
             ".tmux.conf".source = mkOutOfStoreSymlink "${homeDir}/.dotfiles/tmux/.tmux.conf";
+            ".gemini/config/rules".source = mkOutOfStoreSymlink "${homeDir}/.dotfiles/gemini/.gemini/config/rules";
           };
 
           # Add an activation script to create the screenshots folder
@@ -264,6 +296,12 @@
 
             rexPreferences = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
               $DRY_RUN_CMD ${pkgs.python3}/bin/python3 "${homeDir}/.dotfiles/rex/sync-prefs" apply
+            '';
+
+            setupDevSigning = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+              if [ -x "${homeDir}/.dotfiles/bin/setup-dev-signing" ]; then
+                $DRY_RUN_CMD env HOME="${homeDir}" KEYCHAIN="${homeDir}/Library/Keychains/login.keychain-db" "${homeDir}/.dotfiles/bin/setup-dev-signing" || echo "Warning: setup-dev-signing did not finish; run ~/.dotfiles/bin/setup-dev-signing manually." >&2
+              fi
             '';
 
             setupGitRepos = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
