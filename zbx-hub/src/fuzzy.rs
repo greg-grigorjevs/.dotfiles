@@ -202,6 +202,8 @@ mod tests {
             needs_attention: false,
             attention_priority: 25,
             updated_at_ms: 1000,
+            last_worked_at_ms: 0,
+            is_active_work: false,
         }
     }
 
@@ -253,6 +255,7 @@ mod tests {
                 behind: 0,
                 diff_stat: String::new(),
                 head_sha: "abc1234".to_string(),
+                last_commit_at_ms: 0,
             }],
         );
 

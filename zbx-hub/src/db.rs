@@ -59,6 +59,7 @@ pub fn open_db(db_path: &Path) -> Result<Connection, String> {
           last_seen_comment_id TEXT,
           last_seen_comment_created_ms INTEGER,
           last_seen_pr_updated INTEGER,
+          last_interacted_at INTEGER,
           updated_at INTEGER NOT NULL
         );
 
@@ -107,6 +108,29 @@ pub fn open_db(db_path: &Path) -> Result<Connection, String> {
             [],
         )
         .map_err(|e| format!("failed to add affected_versions_json column: {e}"))?;
+    }
+
+    let has_last_interacted_col: bool = {
+        let mut stmt = conn
+            .prepare("PRAGMA table_info(read_state)")
+            .map_err(|e| format!("failed to inspect read_state schema: {e}"))?;
+        let cols = stmt
+            .query_map([], |row| row.get::<_, String>(1))
+            .map_err(|e| format!("failed to read read_state columns: {e}"))?;
+        let mut found = false;
+        for col in cols {
+            if col.map_err(|e| format!("column read failed: {e}"))? == "last_interacted_at" {
+                found = true;
+            }
+        }
+        found
+    };
+    if !has_last_interacted_col {
+        conn.execute(
+            "ALTER TABLE read_state ADD COLUMN last_interacted_at INTEGER",
+            [],
+        )
+        .map_err(|e| format!("failed to add last_interacted_at column: {e}"))?;
     }
 
     Ok(conn)
@@ -416,7 +440,8 @@ pub fn get_read_states(db: &Connection) -> Result<HashMap<String, ReadState>, St
     let mut stmt = db
         .prepare(
             "SELECT ticket_key, last_seen_status, last_seen_comment_id,
-                    last_seen_comment_created_ms, last_seen_pr_updated, updated_at
+                    last_seen_comment_created_ms, last_seen_pr_updated,
+                    last_interacted_at, updated_at
              FROM read_state",
         )
         .map_err(|e| format!("get_read_states prepare failed: {e}"))?;
@@ -429,7 +454,8 @@ pub fn get_read_states(db: &Connection) -> Result<HashMap<String, ReadState>, St
                 last_seen_comment_id: row.get(2)?,
                 last_seen_comment_created_ms: row.get(3)?,
                 last_seen_pr_updated: row.get(4)?,
-                updated_at: row.get(5)?,
+                last_interacted_at: row.get(5)?,
+                updated_at: row.get(6)?,
             })
         })
         .map_err(|e| format!("get_read_states query failed: {e}"))?;
@@ -440,6 +466,24 @@ pub fn get_read_states(db: &Connection) -> Result<HashMap<String, ReadState>, St
         map.insert(state.ticket_key.clone(), state);
     }
     Ok(map)
+}
+
+pub fn touch_task_interacted(
+    db: &Connection,
+    ticket_key: &str,
+    now_ms_val: i64,
+) -> Result<(), String> {
+    db.execute(
+        "INSERT INTO read_state (
+          ticket_key, last_interacted_at, updated_at
+        ) VALUES (?1, ?2, ?3)
+        ON CONFLICT(ticket_key) DO UPDATE SET
+          last_interacted_at = excluded.last_interacted_at,
+          updated_at = excluded.updated_at",
+        params![ticket_key, now_ms_val, now_ms_val],
+    )
+    .map_err(|e| format!("touch_task_interacted failed: {e}"))?;
+    Ok(())
 }
 
 pub fn mark_task_read(db: &Connection, task: &TaskRecord, now_ms_val: i64) -> Result<(), String> {
@@ -758,5 +802,14 @@ mod tests {
 
         assert!(!tasks_after[0].status_changed);
         assert!(tasks_after[0].unread_comments.is_empty());
+    }
+
+    #[test]
+    fn touch_task_interacted_sets_last_interacted_at() {
+        let db = open_db(Path::new(":memory:")).expect("open memory db");
+        super::touch_task_interacted(&db, "ZBX-28001", 42_000).expect("touch");
+        let states = get_read_states(&db).expect("read states");
+        let rs = states.get("ZBX-28001").expect("state exists");
+        assert_eq!(rs.last_interacted_at, Some(42_000));
     }
 }

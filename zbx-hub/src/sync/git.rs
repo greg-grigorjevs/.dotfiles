@@ -202,19 +202,22 @@ pub fn collect_worktrees(config: &HubConfig) -> Result<Vec<WorktreeInfo>, String
         .collect();
 
     let worktrees = map_limited(&ticket_entries, 6, |(entry, parsed)| {
-        let ((status_ok, status_out), (diff_ok, diff_out)) = std::thread::scope(|s| {
-            let h1 = s.spawn(|| {
-                run_git(
-                    &["-C", &entry.path, "status", "--porcelain=v1", "--branch"],
-                    None,
+        let ((status_ok, status_out), (diff_ok, diff_out), (log_ok, log_out)) =
+            std::thread::scope(|s| {
+                let h1 = s.spawn(|| {
+                    run_git(
+                        &["-C", &entry.path, "status", "--porcelain=v1", "--branch"],
+                        None,
+                    )
+                });
+                let h2 = s.spawn(|| run_git(&["-C", &entry.path, "diff", "--shortstat"], None));
+                let h3 = s.spawn(|| run_git(&["-C", &entry.path, "log", "-1", "--format=%ct"], None));
+                (
+                    h1.join().unwrap_or((false, String::new())),
+                    h2.join().unwrap_or((false, String::new())),
+                    h3.join().unwrap_or((false, String::new())),
                 )
             });
-            let h2 = s.spawn(|| run_git(&["-C", &entry.path, "diff", "--shortstat"], None));
-            (
-                h1.join().unwrap_or((false, String::new())),
-                h2.join().unwrap_or((false, String::new())),
-            )
-        });
 
         let status = if status_ok {
             parse_git_status(&status_out)
@@ -225,6 +228,16 @@ pub fn collect_worktrees(config: &HubConfig) -> Result<Vec<WorktreeInfo>, String
                 ahead: 0,
                 behind: 0,
             }
+        };
+
+        let last_commit_at_ms = if log_ok {
+            log_out
+                .trim()
+                .parse::<i64>()
+                .map(|secs| secs.saturating_mul(1000))
+                .unwrap_or(0)
+        } else {
+            0
         };
 
         let resolved_path = fs::canonicalize(&entry.path)
@@ -249,6 +262,7 @@ pub fn collect_worktrees(config: &HubConfig) -> Result<Vec<WorktreeInfo>, String
                 String::new()
             },
             head_sha,
+            last_commit_at_ms,
         }
     });
 

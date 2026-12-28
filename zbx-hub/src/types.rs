@@ -328,6 +328,8 @@ pub struct WorktreeInfo {
     pub behind: usize,
     pub diff_stat: String,
     pub head_sha: String,
+    #[serde(default)]
+    pub last_commit_at_ms: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -406,6 +408,8 @@ pub struct ReadState {
     pub last_seen_comment_id: Option<String>,
     pub last_seen_comment_created_ms: Option<i64>,
     pub last_seen_pr_updated: Option<i64>,
+    #[serde(default)]
+    pub last_interacted_at: Option<i64>,
     pub updated_at: i64,
 }
 
@@ -440,6 +444,10 @@ pub struct TaskRecord {
     pub needs_attention: bool,
     pub attention_priority: i32,
     pub updated_at_ms: i64,
+    #[serde(default)]
+    pub last_worked_at_ms: i64,
+    #[serde(default)]
+    pub is_active_work: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

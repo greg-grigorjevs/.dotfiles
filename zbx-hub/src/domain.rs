@@ -302,6 +302,57 @@ pub fn build_tasks(input: BuildTasksInput<'_>) -> Vec<TaskRecord> {
             .unwrap_or(0);
         let updated_at_ms = ticket_updated_ms.max(pr_updated_ms);
 
+        let user_lower = input.config.jira_user.to_lowercase();
+        let last_interacted_ms = read_state
+            .and_then(|rs| rs.last_interacted_at)
+            .unwrap_or(0);
+        let last_commit_ms = worktrees
+            .iter()
+            .map(|wt| wt.last_commit_at_ms)
+            .max()
+            .unwrap_or(0);
+        let last_agent_ms = agents.iter().map(|a| a.updated_at).max().unwrap_or(0);
+        let last_self_comment_ms = ticket
+            .as_ref()
+            .and_then(|t| {
+                t.comments
+                    .iter()
+                    .filter(|c| !user_lower.is_empty() && c.author.to_lowercase() == user_lower)
+                    .map(|c| c.created_ms)
+                    .max()
+            })
+            .unwrap_or(0);
+        let last_self_changelog_ms = ticket
+            .as_ref()
+            .and_then(|t| {
+                t.changelog
+                    .iter()
+                    .filter(|c| !user_lower.is_empty() && c.author.to_lowercase() == user_lower)
+                    .map(|c| c.created_ms)
+                    .max()
+            })
+            .unwrap_or(0);
+        let last_authored_pr_ms = pull_requests
+            .iter()
+            .filter(|pr| pr.is_author)
+            .map(|pr| pr.updated_date)
+            .max()
+            .unwrap_or(0);
+        let last_worked_at_ms = last_interacted_ms
+            .max(last_commit_ms)
+            .max(last_agent_ms)
+            .max(last_self_comment_ms)
+            .max(last_self_changelog_ms)
+            .max(last_authored_pr_ms);
+        let is_active_work = !sessions.is_empty()
+            || matches!(
+                highest_agent_state,
+                Some(AgentState::Working | AgentState::Blocked | AgentState::Error)
+            )
+            || worktrees
+                .iter()
+                .any(|wt| wt.dirty_files > 0 || wt.untracked_files > 0);
+
         let jira_url = if key.starts_with("PR-") {
             pull_requests
                 .first()
@@ -376,6 +427,8 @@ pub fn build_tasks(input: BuildTasksInput<'_>) -> Vec<TaskRecord> {
             needs_attention,
             attention_priority,
             updated_at_ms,
+            last_worked_at_ms,
+            is_active_work,
         });
     }
 
@@ -458,6 +511,7 @@ mod tests {
                 behind: 0,
                 diff_stat: "1 file changed".to_string(),
                 head_sha: "11111111".to_string(),
+                last_commit_at_ms: 0,
             },
             WorktreeInfo {
                 path: "/work/ZBX-27001-8.0".to_string(),
@@ -470,6 +524,7 @@ mod tests {
                 behind: 0,
                 diff_stat: String::new(),
                 head_sha: "22222222".to_string(),
+                last_commit_at_ms: 0,
             },
         ];
 
@@ -550,5 +605,83 @@ mod tests {
         assert_eq!(review_task.relations, vec![TicketRelation::Review]);
         assert!(review_task.has_pending_review);
         assert!(review_task.needs_attention);
+    }
+
+    #[test]
+    fn computes_last_worked_at_from_real_work_signals_and_ignores_others_comments() {
+        use crate::types::{StatusChange, TicketComment};
+
+        let config = load_config_from_env(&HashMap::new());
+        let tickets = vec![Ticket {
+            key: "ZBX-29001".to_string(),
+            summary: "Self vs other activity".to_string(),
+            status: "In Progress".to_string(),
+            issue_type: "Problem report".to_string(),
+            priority: "Major".to_string(),
+            assignee: config.jira_user.clone(),
+            fix_versions: vec!["7.0".to_string()],
+            affected_versions: Vec::new(),
+            is_assigned: true,
+            is_watched: false,
+            updated_at: "2026-12-18T10:00:00Z".to_string(),
+            details_updated_at: None,
+            description: String::new(),
+            comments: vec![
+                TicketComment {
+                    id: "1".to_string(),
+                    author: config.jira_user.clone(),
+                    author_display_name: "Me".to_string(),
+                    created: "2026-12-18T09:00:00Z".to_string(),
+                    created_ms: 2_000,
+                    body: "my comment".to_string(),
+                },
+                TicketComment {
+                    id: "2".to_string(),
+                    author: "other_user".to_string(),
+                    author_display_name: "Other".to_string(),
+                    created: "2026-12-18T10:00:00Z".to_string(),
+                    created_ms: 9_000,
+                    body: "other comment".to_string(),
+                },
+            ],
+            changelog: vec![StatusChange {
+                id: "c1".to_string(),
+                author: config.jira_user.clone(),
+                created: "2026-12-18T09:30:00Z".to_string(),
+                created_ms: 3_000,
+                from_status: "Open".to_string(),
+                to_status: "In Progress".to_string(),
+            }],
+            attachments: Vec::new(),
+            synced_at: 1_000,
+        }];
+
+        let mut read_states = HashMap::new();
+        read_states.insert(
+            "ZBX-29001".to_string(),
+            ReadState {
+                ticket_key: "ZBX-29001".to_string(),
+                last_seen_status: Some("In Progress".to_string()),
+                last_seen_comment_id: None,
+                last_seen_comment_created_ms: None,
+                last_seen_pr_updated: None,
+                last_interacted_at: Some(4_500),
+                updated_at: 4_500,
+            },
+        );
+
+        let tasks = build_tasks(BuildTasksInput {
+            tickets: &tickets,
+            worktrees: &[],
+            pull_requests: &[],
+            jenkins_builds: &[],
+            sessions: &[],
+            agents: &[],
+            read_states: &read_states,
+            config: &config,
+        });
+
+        assert_eq!(tasks[0].last_worked_at_ms, 4_500);
+        assert!(!tasks[0].is_active_work);
     }
 }

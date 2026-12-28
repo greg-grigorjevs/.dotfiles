@@ -35,7 +35,7 @@ use crate::actions::{
     run_zb_worktree_versions, worktree_version_options, AttachmentOpenMode,
 };
 use crate::config::HubConfig;
-use crate::db::{get_kv, mark_task_read, open_db, set_kv};
+use crate::db::{get_kv, mark_task_read, open_db, set_kv, touch_task_interacted};
 use crate::fuzzy::score_task;
 use crate::sync::{build_snapshot, sync_all};
 use crate::types::{now_ms, AgentState, HubSnapshot, TaskRecord, TicketAttachment, TicketRelation};
@@ -57,11 +57,36 @@ pub enum FilterMode {
     Local,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SortMode {
+    #[default]
+    Attention,
+    Recent,
+}
+
+impl SortMode {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Attention => Self::Recent,
+            Self::Recent => Self::Attention,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Attention => "attention",
+            Self::Recent => "recent",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 struct PersistedUiState {
     query: String,
     filter_mode: FilterMode,
+    sort_mode: SortMode,
     active_tab: DetailTab,
     selected_key: Option<String>,
     selected_version_index: usize,
@@ -217,6 +242,7 @@ pub struct AppState {
     pub query: String,
     pub search_focused: bool,
     pub filter_mode: FilterMode,
+    pub sort_mode: SortMode,
     pub active_tab: DetailTab,
     pub selected_key: Option<String>,
     pub selected_version_index: usize,
@@ -249,6 +275,7 @@ impl AppState {
             query: String::new(),
             search_focused: false,
             filter_mode: FilterMode::All,
+            sort_mode: SortMode::Attention,
             active_tab: DetailTab::Overview,
             selected_key: initial_key,
             selected_version_index: 0,
@@ -282,6 +309,7 @@ impl AppState {
         PersistedUiState {
             query: self.query.clone(),
             filter_mode: self.filter_mode,
+            sort_mode: self.sort_mode,
             active_tab: self.active_tab,
             selected_key: self.selected_key.clone(),
             selected_version_index: self.selected_version_index,
@@ -293,6 +321,7 @@ impl AppState {
     fn apply_persisted_state(&mut self, persisted: PersistedUiState) {
         self.query = persisted.query;
         self.filter_mode = persisted.filter_mode;
+        self.sort_mode = persisted.sort_mode;
         self.active_tab = persisted.active_tab;
 
         let filtered = self.filtered_tasks();
@@ -342,7 +371,18 @@ impl AppState {
             .collect();
 
         if q.is_empty() {
-            return base.into_iter().cloned().collect();
+            let mut items: Vec<TaskRecord> = base.into_iter().cloned().collect();
+            if self.sort_mode == SortMode::Recent {
+                items.sort_by(|a, b| {
+                    b.is_active_work
+                        .cmp(&a.is_active_work)
+                        .then_with(|| (b.last_worked_at_ms > 0).cmp(&(a.last_worked_at_ms > 0)))
+                        .then_with(|| b.last_worked_at_ms.cmp(&a.last_worked_at_ms))
+                        .then_with(|| b.updated_at_ms.cmp(&a.updated_at_ms))
+                        .then_with(|| a.key.cmp(&b.key))
+                });
+            }
+            return items;
         }
 
         let mut scored: Vec<(&TaskRecord, i32)> = base
@@ -1000,6 +1040,15 @@ fn render_header(frame: &mut Frame, area: Rect, state: &AppState) {
         format!("filter:{}", state.filter_mode.as_str()),
         Style::default().fg(theme::PURPLE),
     ));
+    left_spans.push(Span::raw("  "));
+    left_spans.push(Span::styled(
+        format!("sort:{}", state.sort_mode.as_str()),
+        Style::default().fg(if state.sort_mode == SortMode::Recent {
+            theme::GREEN
+        } else {
+            theme::DIM
+        }),
+    ));
 
     let failed: Vec<&str> = state
         .snapshot
@@ -1124,7 +1173,7 @@ fn render_footer(frame: &mut Frame, area: Rect, state: &AppState) {
     } else if state.search_focused {
         "type to filter · ↑/↓ move · Tab/S-Tab tabs · Ctrl+d scroll · Ctrl+u clear · ⏎ open · Esc done"
     } else {
-        "j/k move · / search · f filter · 1-3 tabs · a media · ⏎ open · v ver · l lazygit · o jira · p pr · m read · x close · r sync · q quit"
+        "j/k move · / search · f filter · s sort · 1-3 tabs · a media · ⏎ open · v ver · l lazygit · o jira · p pr · m read · x close · r sync · q quit"
     };
     let inner_w = inner.width as usize;
 
@@ -1445,6 +1494,7 @@ fn handle_key_event(
                     .filter_map(|i| picker.versions.get(i).cloned())
                     .collect();
                 if !versions.is_empty() {
+                    let _ = touch_task_interacted(db, &ticket_key, now_ms());
                     start_worktree_setup(state, config, tx, ticket_key, versions);
                 }
             }
@@ -1630,6 +1680,11 @@ fn handle_key_event(
             state.filter_mode = state.filter_mode.next();
             state.detail_scroll = 0;
         }
+        KeyCode::Char('s') if !ctrl => {
+            state.sort_mode = state.sort_mode.next();
+            state.detail_scroll = 0;
+            state.show_toast(format!("Sort: {}", state.sort_mode.as_str()), false);
+        }
         KeyCode::Char('1') if !ctrl => {
             state.set_tab(DetailTab::Overview);
         }
@@ -1670,6 +1725,7 @@ fn handle_key_event(
                             true,
                         );
                     } else if versions.len() == 1 && !from_supported_fallback {
+                        let _ = touch_task_interacted(db, &ticket_key, now_ms());
                         let single_versions = versions.clone();
                         state.worktree_picker = Some(WorktreePickerState {
                             ticket_key: ticket_key.clone(),
@@ -2120,6 +2176,7 @@ mod tests {
                 behind: 0,
                 diff_stat: "2 files changed, 15 insertions(+)".to_string(),
                 head_sha: "abc12345".to_string(),
+                last_commit_at_ms: 0,
             }],
             pull_requests: vec![PullRequestInfo {
                 id: 777,
@@ -2177,6 +2234,8 @@ mod tests {
             needs_attention: true,
             attention_priority: 85,
             updated_at_ms: 1_700_000_000_000,
+            last_worked_at_ms: 0,
+            is_active_work: true,
         };
 
         HubSnapshot {
@@ -2828,5 +2887,64 @@ mod tests {
             &tx,
         );
         assert!(state.worktree_picker.is_none());
+    }
+
+    #[test]
+    fn sort_mode_toggle_reorders_tasks_and_persists() {
+        use super::{load_ui_state, open_db, save_ui_state, SortMode};
+
+        let mut snapshot = sample_snapshot();
+        let base = snapshot.tasks[0].clone();
+
+        let mut attention_high = base.clone();
+        attention_high.key = "ZBX-10001".to_string();
+        attention_high.attention_priority = 85;
+        attention_high.is_active_work = false;
+        attention_high.last_worked_at_ms = 1_000;
+        attention_high.updated_at_ms = 9_000;
+
+        let mut recent_idle = base.clone();
+        recent_idle.key = "ZBX-10002".to_string();
+        recent_idle.attention_priority = 25;
+        recent_idle.is_active_work = false;
+        recent_idle.last_worked_at_ms = 5_000;
+        recent_idle.updated_at_ms = 2_000;
+
+        let mut active_now = base;
+        active_now.key = "ZBX-10003".to_string();
+        active_now.attention_priority = 40;
+        active_now.is_active_work = true;
+        active_now.last_worked_at_ms = 3_000;
+        active_now.updated_at_ms = 3_000;
+
+        snapshot.tasks = vec![attention_high, active_now, recent_idle];
+
+        let mut state = AppState::new(snapshot);
+        assert_eq!(state.sort_mode, SortMode::Attention);
+        assert_eq!(
+            state.filtered_tasks().iter().map(|t| t.key.as_str()).collect::<Vec<_>>(),
+            vec!["ZBX-10001", "ZBX-10003", "ZBX-10002"]
+        );
+
+        let db = open_db(std::path::Path::new(":memory:")).expect("in-memory db");
+        let cfg = sample_config();
+        let (tx, _rx) = mpsc::channel::<AppEvent>();
+
+        handle_key_event(
+            KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE),
+            &mut state,
+            &db,
+            &cfg,
+            &tx,
+        );
+        assert_eq!(state.sort_mode, SortMode::Recent);
+        assert_eq!(
+            state.filtered_tasks().iter().map(|t| t.key.as_str()).collect::<Vec<_>>(),
+            vec!["ZBX-10003", "ZBX-10002", "ZBX-10001"]
+        );
+
+        save_ui_state(&db, &state).expect("save_ui_state should succeed");
+        let restored = load_ui_state(&db).expect("load_ui_state should return saved state");
+        assert_eq!(restored.sort_mode, SortMode::Recent);
     }
 }
