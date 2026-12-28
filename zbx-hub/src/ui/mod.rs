@@ -30,8 +30,9 @@ use serde::{Deserialize, Serialize};
 use unicode_width::UnicodeWidthStr;
 
 use crate::actions::{
-    close_task_session, ensure_attachment_preview_image, focus_task_workspace, open_attachment,
-    open_external_url, open_lazygit_for_task, AttachmentOpenMode,
+    close_task_session, ensure_attachment_preview_image, focus_task_workspace,
+    load_supported_versions, open_attachment, open_external_url, open_lazygit_for_task,
+    run_zb_worktree_versions, worktree_version_options, AttachmentOpenMode,
 };
 use crate::config::HubConfig;
 use crate::db::{get_kv, mark_task_read, open_db, set_kv};
@@ -117,6 +118,25 @@ pub enum AppEvent {
         cache_key: String,
         result: Result<image::DynamicImage, String>,
     },
+    WorktreeProgress {
+        ticket_key: String,
+        line: String,
+    },
+    WorktreeDone {
+        ticket_key: String,
+        result: Result<(), String>,
+    },
+}
+
+pub struct WorktreePickerState {
+    pub ticket_key: String,
+    pub versions: Vec<String>,
+    pub from_supported_fallback: bool,
+    pub selected_index: usize,
+    pub checked: HashSet<usize>,
+    pub running: bool,
+    pub logs: Vec<String>,
+    pub error: Option<String>,
 }
 
 struct Toast {
@@ -217,6 +237,7 @@ pub struct AppState {
     pub image_picker: Picker,
     pub attachment_preview_cache: HashMap<String, Result<CachedPreview, String>>,
     pub attachment_preview_inflight: HashSet<String>,
+    pub worktree_picker: Option<WorktreePickerState>,
     pub should_quit: bool,
 }
 
@@ -252,6 +273,7 @@ impl AppState {
             image_picker: Picker::from_fontsize((8, 16)),
             attachment_preview_cache: HashMap::new(),
             attachment_preview_inflight: HashSet::new(),
+            worktree_picker: None,
             should_quit: false,
         }
     }
@@ -500,6 +522,158 @@ pub fn render(frame: &mut Frame, state: &mut AppState) {
     if state.attachment_picker_open {
         render_attachment_picker(frame, area, selected_task_ref, state);
     }
+
+    if let Some(picker) = &state.worktree_picker {
+        render_worktree_picker(frame, area, picker);
+    }
+}
+
+fn render_worktree_picker(frame: &mut Frame, area: Rect, picker: &WorktreePickerState) {
+    let modal_w = area.width.saturating_sub(8).clamp(44, 78);
+    let list_rows = (picker.versions.len() as u16).clamp(1, 8);
+    let log_rows = if picker.running || picker.error.is_some() || !picker.logs.is_empty() {
+        8u16
+    } else {
+        0u16
+    };
+    let modal_h = (list_rows + log_rows + 5 + u16::from(log_rows > 0))
+        .min(area.height.saturating_sub(2))
+        .max(8);
+    let x = area.x + (area.width.saturating_sub(modal_w)) / 2;
+    let y = area.y + (area.height.saturating_sub(modal_h)) / 2;
+    let modal_area = Rect {
+        x,
+        y,
+        width: modal_w,
+        height: modal_h,
+    };
+
+    frame.render_widget(Clear, modal_area);
+
+    let title_suffix = if picker.running {
+        "Setting up…"
+    } else if picker.error.is_some() {
+        "Setup failed"
+    } else if picker.from_supported_fallback {
+        "No fix versions — supported"
+    } else {
+        "Fix Version/s"
+    };
+
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(if picker.error.is_some() {
+            theme::RED
+        } else {
+            theme::FOCUS_BORDER
+        }))
+        .style(Style::default().bg(theme::PANEL_BG))
+        .padding(Padding::horizontal(1))
+        .title(Span::styled(
+            format!(" {} · {} ", picker.ticket_key, title_suffix),
+            Style::default()
+                .fg(theme::ACCENT)
+                .add_modifier(Modifier::BOLD),
+        ));
+    let inner = block.inner(modal_area);
+    frame.render_widget(block, modal_area);
+
+    let mut constraints = vec![Constraint::Length(list_rows)];
+    if log_rows > 0 {
+        constraints.push(Constraint::Length(1));
+        constraints.push(Constraint::Min(1));
+    } else {
+        constraints.push(Constraint::Min(0));
+    }
+    constraints.push(Constraint::Length(1));
+
+    let rows = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints(constraints)
+        .split(inner);
+
+    let mut list_lines: Vec<Line<'static>> = Vec::new();
+    for (idx, ver) in picker.versions.iter().enumerate() {
+        let is_sel = idx == picker.selected_index && !picker.running;
+        let is_checked = picker.checked.contains(&idx);
+        let bg = if is_sel {
+            theme::SELECTED_BG
+        } else {
+            theme::PANEL_BG
+        };
+        let cursor = if is_sel { "▸ " } else { "  " };
+        let check = if is_checked { "[x]" } else { "[ ]" };
+        list_lines.push(Line::from(vec![
+            Span::styled(
+                format!("{cursor}{check} "),
+                Style::default()
+                    .fg(if is_checked { theme::GREEN } else { theme::DIM })
+                    .bg(bg),
+            ),
+            Span::styled(
+                ver.clone(),
+                Style::default()
+                    .fg(theme::TEXT)
+                    .bg(bg)
+                    .add_modifier(if is_sel {
+                        Modifier::BOLD
+                    } else {
+                        Modifier::empty()
+                    }),
+            ),
+        ]));
+    }
+    frame.render_widget(Paragraph::new(list_lines), rows[0]);
+
+    if log_rows > 0 {
+        let divider = "─".repeat(rows[1].width as usize);
+        frame.render_widget(
+            Paragraph::new(Line::styled(divider, Style::default().fg(theme::BORDER))),
+            rows[1],
+        );
+
+        let log_area = rows[2];
+        let max_lines = log_area.height as usize;
+        let mut log_lines: Vec<Line<'static>> = picker
+            .logs
+            .iter()
+            .map(|l| {
+                Line::styled(
+                    truncate_width(l, log_area.width as usize),
+                    Style::default().fg(if l.starts_with('$') {
+                        theme::CYAN
+                    } else {
+                        theme::MUTED
+                    }),
+                )
+            })
+            .collect();
+        if let Some(err) = &picker.error {
+            log_lines.push(Line::styled(
+                truncate_width(err, log_area.width as usize),
+                Style::default().fg(theme::RED).add_modifier(Modifier::BOLD),
+            ));
+        }
+        let start = log_lines.len().saturating_sub(max_lines);
+        frame.render_widget(Paragraph::new(log_lines[start..].to_vec()), log_area);
+    }
+
+    let footer_row = rows[rows.len() - 1];
+    let hint = if picker.running {
+        "Setting up worktree… (please wait)"
+    } else if picker.error.is_some() {
+        "Enter/Esc close"
+    } else {
+        "j/k move · Space toggle · a all · ⏎ create · Esc cancel"
+    };
+    frame.render_widget(
+        Paragraph::new(Line::styled(
+            truncate_width(hint, footer_row.width as usize),
+            Style::default().fg(theme::DIM),
+        )),
+        footer_row,
+    );
 }
 
 fn protocol_label(protocol: ProtocolType) -> &'static str {
@@ -933,7 +1107,15 @@ fn render_footer(frame: &mut Frame, area: Rect, state: &AppState) {
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    let hint = if state.attachment_picker_open {
+    let hint = if let Some(picker) = &state.worktree_picker {
+        if picker.running {
+            "setting up worktree…"
+        } else if picker.error.is_some() {
+            "Enter/Esc close"
+        } else {
+            "j/k move · Space toggle · a all · ⏎ create · Esc cancel"
+        }
+    } else if state.attachment_picker_open {
         if state.attachment_picker_zoomed {
             "z/f unzoom · j/k move · ⏎ open · Space Quick Look · o browser · 1-9 jump · Esc back"
         } else {
@@ -1157,6 +1339,38 @@ fn reload_from_db(db: &Connection, config: &HubConfig, state: &mut AppState) {
     }
 }
 
+fn start_worktree_setup(
+    state: &mut AppState,
+    config: &HubConfig,
+    tx: &mpsc::Sender<AppEvent>,
+    ticket_key: String,
+    versions: Vec<String>,
+) {
+    if let Some(picker) = &mut state.worktree_picker {
+        picker.running = true;
+        picker.logs.clear();
+        picker.error = None;
+    }
+
+    let cfg = config.clone();
+    let tx_clone = tx.clone();
+    let key_for_thread = ticket_key.clone();
+    thread::spawn(move || {
+        let progress_tx = tx_clone.clone();
+        let progress_key = key_for_thread.clone();
+        let result = run_zb_worktree_versions(&cfg, &key_for_thread, &versions, move |line| {
+            let _ = progress_tx.send(AppEvent::WorktreeProgress {
+                ticket_key: progress_key.clone(),
+                line,
+            });
+        });
+        let _ = tx_clone.send(AppEvent::WorktreeDone {
+            ticket_key: key_for_thread,
+            result,
+        });
+    });
+}
+
 fn handle_key_event(
     key: KeyEvent,
     state: &mut AppState,
@@ -1172,6 +1386,70 @@ fn handle_key_event(
 
     if ctrl && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('C')) {
         state.should_quit = true;
+        return;
+    }
+
+    if let Some(picker) = state.worktree_picker.as_mut() {
+        if picker.running {
+            return;
+        }
+        if picker.error.is_some() {
+            if matches!(key.code, KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q')) {
+                state.worktree_picker = None;
+            }
+            return;
+        }
+        let max_idx = picker.versions.len().saturating_sub(1);
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => {
+                state.worktree_picker = None;
+            }
+            KeyCode::Char('j') | KeyCode::Down => {
+                picker.selected_index = (picker.selected_index + 1).min(max_idx);
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                picker.selected_index = picker.selected_index.saturating_sub(1);
+            }
+            KeyCode::Char(' ') | KeyCode::Tab => {
+                let idx = picker.selected_index;
+                if !picker.checked.remove(&idx) {
+                    picker.checked.insert(idx);
+                }
+            }
+            KeyCode::Char('a') => {
+                if picker.checked.len() == picker.versions.len() {
+                    picker.checked.clear();
+                } else {
+                    picker.checked = (0..picker.versions.len()).collect();
+                }
+            }
+            KeyCode::Char(c @ '1'..='9') => {
+                let idx = (c as usize) - ('1' as usize);
+                if idx < picker.versions.len() {
+                    picker.selected_index = idx;
+                    if !picker.checked.remove(&idx) {
+                        picker.checked.insert(idx);
+                    }
+                }
+            }
+            KeyCode::Enter => {
+                let ticket_key = picker.ticket_key.clone();
+                let mut selected_indices: Vec<usize> = if picker.checked.is_empty() {
+                    vec![picker.selected_index]
+                } else {
+                    picker.checked.iter().copied().collect()
+                };
+                selected_indices.sort_unstable();
+                let versions: Vec<String> = selected_indices
+                    .into_iter()
+                    .filter_map(|i| picker.versions.get(i).cloned())
+                    .collect();
+                if !versions.is_empty() {
+                    start_worktree_setup(state, config, tx, ticket_key, versions);
+                }
+            }
+            _ => {}
+        }
         return;
     }
 
@@ -1381,10 +1659,49 @@ fn handle_key_event(
         KeyCode::Enter => {
             let list = state.filtered_tasks();
             if let Some((_, task)) = state.selected_task_in(&list) {
-                let task = task.clone();
-                let cfg = config.clone();
-                let ver_idx = state.selected_version_index;
-                spawn_task_action(tx, false, move || focus_task_workspace(&cfg, &task, ver_idx));
+                if task.worktrees.is_empty() && task.sessions.is_empty() {
+                    let ticket_key = task.key.clone();
+                    let supported = load_supported_versions();
+                    let (versions, from_supported_fallback) =
+                        worktree_version_options(&task.fix_versions, &supported);
+                    if versions.is_empty() {
+                        state.show_toast(
+                            format!("No supported versions configured for {ticket_key}"),
+                            true,
+                        );
+                    } else if versions.len() == 1 && !from_supported_fallback {
+                        let single_versions = versions.clone();
+                        state.worktree_picker = Some(WorktreePickerState {
+                            ticket_key: ticket_key.clone(),
+                            versions,
+                            from_supported_fallback,
+                            selected_index: 0,
+                            checked: HashSet::from([0]),
+                            running: true,
+                            logs: Vec::new(),
+                            error: None,
+                        });
+                        start_worktree_setup(state, config, tx, ticket_key, single_versions);
+                    } else {
+                        state.worktree_picker = Some(WorktreePickerState {
+                            ticket_key,
+                            versions,
+                            from_supported_fallback,
+                            selected_index: 0,
+                            checked: HashSet::new(),
+                            running: false,
+                            logs: Vec::new(),
+                            error: None,
+                        });
+                    }
+                } else {
+                    let task = task.clone();
+                    let cfg = config.clone();
+                    let ver_idx = state.selected_version_index;
+                    spawn_task_action(tx, false, move || {
+                        focus_task_workspace(&cfg, &task, ver_idx)
+                    });
+                }
             }
         }
         KeyCode::Char('l') if !ctrl => {
@@ -1487,7 +1804,7 @@ fn handle_mouse_event(
     let col = mouse.column;
     let row = mouse.row;
 
-    if state.attachment_picker_open {
+    if state.attachment_picker_open || state.worktree_picker.is_some() {
         return;
     }
 
@@ -1652,6 +1969,37 @@ pub fn run_tui(db: &Connection, config: &HubConfig) -> Result<(), String> {
                     let entry = result.map(|img| CachedPreview::new(&state.image_picker, img));
                     state.attachment_preview_cache.insert(cache_key, entry);
                 }
+                AppEvent::WorktreeProgress { ticket_key, line } => {
+                    if let Some(picker) = state.worktree_picker.as_mut() {
+                        if picker.ticket_key == ticket_key {
+                            picker.logs.push(line);
+                        }
+                    }
+                }
+                AppEvent::WorktreeDone { ticket_key, result } => {
+                    match result {
+                        Ok(()) => {
+                            if state
+                                .worktree_picker
+                                .as_ref()
+                                .is_some_and(|p| p.ticket_key == ticket_key)
+                            {
+                                state.worktree_picker = None;
+                            }
+                            state.show_toast(format!("Worktree ready for {ticket_key}"), false);
+                            spawn_sync(config, &tx, &mut state, false);
+                        }
+                        Err(err) => {
+                            if let Some(picker) = state.worktree_picker.as_mut() {
+                                if picker.ticket_key == ticket_key {
+                                    picker.running = false;
+                                    picker.error = Some(err.clone());
+                                }
+                            }
+                            state.show_toast(err, true);
+                        }
+                    }
+                }
             }
         }
 
@@ -1665,7 +2013,9 @@ pub fn run_tui(db: &Connection, config: &HubConfig) -> Result<(), String> {
             last_sync_tick = Instant::now();
         }
 
-        let poll_timeout = if !state.attachment_preview_inflight.is_empty() {
+        let poll_timeout = if !state.attachment_preview_inflight.is_empty()
+            || state.worktree_picker.as_ref().is_some_and(|p| p.running)
+        {
             Duration::from_millis(16)
         } else {
             Duration::from_millis(100)
@@ -1951,22 +2301,22 @@ mod tests {
 
         send(KeyCode::Enter, KeyModifiers::NONE, &mut state);
         assert!(state.search_focused);
-        let ev = rx
+        assert!(state.worktree_picker.is_some());
+        assert_eq!(
+            state.worktree_picker.as_ref().map(|p| p.ticket_key.as_str()),
+            Some("ZBX-28002")
+        );
+        assert!(rx.try_recv().is_err());
+        send(KeyCode::Esc, KeyModifiers::NONE, &mut state);
+        assert!(state.worktree_picker.is_none());
+
+        send(KeyCode::Up, KeyModifiers::NONE, &mut state);
+        assert_eq!(state.selected_key.as_deref(), Some("ZBX-28001"));
+        send(KeyCode::Enter, KeyModifiers::NONE, &mut state);
+        assert!(state.worktree_picker.is_none());
+        let _ = rx
             .recv_timeout(Duration::from_secs(2))
-            .expect("Enter should spawn task action");
-        match ev {
-            AppEvent::ActionDone { message, is_error, .. } => {
-                assert!(is_error);
-                assert!(
-                    message.contains("No worktree for ZBX-28002"),
-                    "unexpected message: {message}"
-                );
-            }
-            AppEvent::SyncDone { .. } => panic!("unexpected SyncDone event"),
-            AppEvent::AttachmentPreviewLoaded { .. } => {
-                panic!("unexpected AttachmentPreviewLoaded event")
-            }
-        }
+            .expect("Enter on ticket with worktree should spawn focus action");
 
         send(KeyCode::Esc, KeyModifiers::NONE, &mut state);
         assert!(!state.search_focused);
@@ -2380,5 +2730,77 @@ mod tests {
         assert_eq!(state.selected_key.as_deref(), Some("ZBX-28001"));
         assert_eq!(state.selected_version_index, 0);
         assert_eq!(state.detail_scroll, 7);
+    }
+
+    #[test]
+    fn renders_worktree_picker_and_toggles_versions() {
+        use std::collections::HashSet;
+
+        let mut snapshot = sample_snapshot();
+        snapshot.tasks[0].worktrees = vec![];
+        snapshot.tasks[0].sessions = vec![];
+
+        let mut state = AppState::new(snapshot);
+        state.worktree_picker = Some(super::WorktreePickerState {
+            ticket_key: "ZBX-28001".to_string(),
+            versions: vec!["7.0".to_string(), "8.0".to_string(), "8.2".to_string()],
+            from_supported_fallback: true,
+            selected_index: 0,
+            checked: HashSet::new(),
+            running: false,
+            logs: Vec::new(),
+            error: None,
+        });
+
+        let db = Connection::open_in_memory().expect("in-memory db");
+        let cfg = sample_config();
+        let (tx, _rx) = mpsc::channel::<AppEvent>();
+
+        handle_key_event(
+            KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE),
+            &mut state,
+            &db,
+            &cfg,
+            &tx,
+        );
+        handle_key_event(
+            KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE),
+            &mut state,
+            &db,
+            &cfg,
+            &tx,
+        );
+        let picker = state.worktree_picker.as_ref().expect("picker open");
+        assert!(picker.checked.contains(&0));
+        assert_eq!(picker.selected_index, 1);
+
+        let backend = TestBackend::new(100, 28);
+        let mut terminal = Terminal::new(backend).expect("test terminal");
+        terminal
+            .draw(|f| render(f, &mut state))
+            .expect("render with worktree picker should succeed");
+
+        let buf = terminal.backend().buffer();
+        let mut rendered = String::new();
+        for y in 0..28 {
+            for x in 0..100 {
+                rendered.push_str(buf[(x, y)].symbol());
+            }
+            rendered.push('\n');
+        }
+        assert!(rendered.contains("ZBX-28001"));
+        assert!(rendered.contains("No fix versions — supported"));
+        assert!(rendered.contains("[x] 7.0"));
+        assert!(rendered.contains("[ ] 8.0"));
+        assert!(rendered.contains("[ ] 8.2"));
+
+        handle_key_event(
+            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+            &mut state,
+            &db,
+            &cfg,
+            &tx,
+        );
+        assert!(state.worktree_picker.is_none());
     }
 }

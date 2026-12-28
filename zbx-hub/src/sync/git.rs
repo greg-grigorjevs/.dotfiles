@@ -34,7 +34,7 @@ fn run_git(args: &[&str], cwd: Option<&Path>) -> (bool, String) {
     }
 }
 
-fn resolve_zabbix_repo_root(config: &HubConfig) -> Option<PathBuf> {
+pub fn resolve_zabbix_repo_root(config: &HubConfig) -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
 
     if config.original_cwd.exists() {

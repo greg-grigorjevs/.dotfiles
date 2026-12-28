@@ -4,6 +4,7 @@ use std::process::{Command, Stdio};
 use crate::config::HubConfig;
 use crate::http::download_file;
 use crate::keychain::{read_secret_token, TokenLookup};
+use crate::sync::git::resolve_zabbix_repo_root;
 use crate::sync::workspace::{close_workspace, focus_workspace, open_in_workspace};
 use crate::types::{TaskRecord, TicketAttachment, WorktreeInfo};
 
@@ -235,4 +236,211 @@ pub fn open_lazygit_for_task(
 pub fn close_task_session(config: &HubConfig, session_id: &str) -> Result<String, String> {
     close_workspace(config, session_id)?;
     Ok(format!("Closed session {session_id}"))
+}
+
+pub fn parse_zbx_conf_versions(content: &str) -> Vec<String> {
+    let mut release = Vec::new();
+    let mut dev = Vec::new();
+
+    for raw_line in content.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((key, val)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        let val = val
+            .trim()
+            .trim_matches('\'')
+            .trim_matches('"')
+            .split_whitespace()
+            .map(str::to_string)
+            .collect::<Vec<_>>();
+        match key {
+            "release_versions" => release = val,
+            "development_versions" => dev = val,
+            _ => {}
+        }
+    }
+
+    let mut out = Vec::new();
+    for v in release.into_iter().chain(dev.into_iter()) {
+        if !out.contains(&v) {
+            out.push(v);
+        }
+    }
+    out
+}
+
+pub fn load_supported_versions() -> Vec<String> {
+    let path = std::env::var("ZBX_CONF")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var("HOME").ok().map(|h| PathBuf::from(h).join(".dotfiles/zbx/zbx_conf")));
+
+    let Some(path) = path else {
+        return Vec::new();
+    };
+    let Ok(content) = std::fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    parse_zbx_conf_versions(&content)
+}
+
+pub fn normalize_version_series(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let (major, rest) = trimmed.split_once('.')?;
+    if major.is_empty() || !major.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let minor_len = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if minor_len == 0 {
+        return None;
+    }
+    let after = &rest[minor_len..];
+    if !after.is_empty() && !after.starts_with(['.', '-', ' ']) {
+        return None;
+    }
+    Some(format!("{major}.{}", &rest[..minor_len]))
+}
+
+pub fn worktree_version_options(fix_versions: &[String], supported: &[String]) -> (Vec<String>, bool) {
+    let mut from_ticket = Vec::new();
+    for raw in fix_versions {
+        let Some(series) = normalize_version_series(raw) else {
+            continue;
+        };
+        if !supported.is_empty() && !supported.contains(&series) {
+            continue;
+        }
+        if !from_ticket.contains(&series) {
+            from_ticket.push(series);
+        }
+    }
+
+    if !from_ticket.is_empty() {
+        (from_ticket, false)
+    } else {
+        (supported.to_vec(), true)
+    }
+}
+
+pub fn run_zb_worktree_versions<F>(
+    config: &HubConfig,
+    ticket_key: &str,
+    versions: &[String],
+    mut on_line: F,
+) -> Result<(), String>
+where
+    F: FnMut(String),
+{
+    use std::io::{BufRead, BufReader};
+    use std::sync::mpsc;
+    use std::thread;
+
+    let repo_root = resolve_zabbix_repo_root(config);
+
+    for version in versions {
+        on_line(format!("$ zb w {ticket_key} {version}"));
+        let mut cmd = Command::new("zb");
+        cmd.args(["w", ticket_key, version])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        if let Some(ref root) = repo_root {
+            cmd.current_dir(root);
+        }
+
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("Failed to run zb w {ticket_key} {version}: {e}"))?;
+
+        let (line_tx, line_rx) = mpsc::channel::<String>();
+        let stdout_handle = child.stdout.take().map(|out| {
+            let tx = line_tx.clone();
+            thread::spawn(move || {
+                for line in BufReader::new(out).lines().map_while(Result::ok) {
+                    let _ = tx.send(line);
+                }
+            })
+        });
+        let stderr_handle = child.stderr.take().map(|err| {
+            let tx = line_tx.clone();
+            thread::spawn(move || {
+                for line in BufReader::new(err).lines().map_while(Result::ok) {
+                    let _ = tx.send(line);
+                }
+            })
+        });
+        drop(line_tx);
+
+        for line in line_rx {
+            on_line(line);
+        }
+
+        if let Some(h) = stdout_handle {
+            let _ = h.join();
+        }
+        if let Some(h) = stderr_handle {
+            let _ = h.join();
+        }
+
+        let status = child
+            .wait()
+            .map_err(|e| format!("Failed waiting for zb w {ticket_key} {version}: {e}"))?;
+        if !status.success() {
+            return Err(format!(
+                "zb w {ticket_key} {version} exited with status {}",
+                status
+                    .code()
+                    .map_or_else(|| "signal".to_string(), |c| c.to_string())
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{normalize_version_series, parse_zbx_conf_versions, worktree_version_options};
+
+    #[test]
+    fn parses_zbx_conf_supported_versions() {
+        let conf = "\
+# Comment line
+release_versions='7.0 8.0'
+development_versions='8.2'
+";
+        assert_eq!(
+            parse_zbx_conf_versions(conf),
+            vec!["7.0".to_string(), "8.0".to_string(), "8.2".to_string()]
+        );
+    }
+
+    #[test]
+    fn resolves_version_options_from_ticket_or_supported_fallback() {
+        let supported = vec!["7.0".to_string(), "8.0".to_string(), "8.2".to_string()];
+
+        assert_eq!(normalize_version_series("7.0.12"), Some("7.0".to_string()));
+        assert_eq!(normalize_version_series("8.0 (master)"), Some("8.0".to_string()));
+        assert_eq!(normalize_version_series("not-a-version"), None);
+
+        let (opts, fallback) = worktree_version_options(&["7.0.5".to_string(), "6.0".to_string()], &supported);
+        assert_eq!(opts, vec!["7.0".to_string()]);
+        assert!(!fallback);
+
+        let (opts, fallback) = worktree_version_options(&[], &supported);
+        assert_eq!(opts, supported);
+        assert!(fallback);
+
+        let (opts, fallback) = worktree_version_options(&["6.0".to_string()], &supported);
+        assert_eq!(opts, supported);
+        assert!(fallback);
+    }
 }
