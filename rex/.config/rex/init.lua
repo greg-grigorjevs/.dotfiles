@@ -276,7 +276,6 @@ rex.bind("cmd+right", "pane.send_key", { key = "end" })
 -- =============================================================================
 local git_info = require("git_info")
 local VIM_NAMES = { nvim = true, vim = true, view = true, nvimdiff = true, vimdiff = true }
-local STATUS_PRIORITY = { blocked = 5, error = 4, working = 3, done = 2, idle = 1 }
 local session_mru = require("session_mru")
 
 local function basename(p)
@@ -831,55 +830,7 @@ rex.action {
     end
     listed.sessions = session_mru.sort_sessions(listed.sessions, order)
 
-    local function parse_rfc3339_utc(str)
-      if type(str) ~= "string" then return nil end
-      local y, mo, d, h, mi, s, rest = str:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)[T ](%d%d):(%d%d):(%d%d)(.*)$")
-      if not y then return nil end
-      y, mo, d, h, mi, s = tonumber(y), tonumber(mo), tonumber(d), tonumber(h), tonumber(mi), tonumber(s)
-      local tz = rest:match("([Zz%+%-][%d:]*)$") or "Z"
-      local offset = 0
-      if tz ~= "Z" and tz ~= "z" and tz ~= "" then
-        local sign, th, tm = tz:match("^([%+%-])(%d%d):?(%d%d)$")
-        if sign then
-          offset = (tonumber(th) * 3600 + tonumber(tm) * 60) * ((sign == "+") and 1 or -1)
-        end
-      end
-      local yy = y - (mo <= 2 and 1 or 0)
-      local era = math.floor(yy / 400)
-      local yoe = yy - era * 400
-      local doy = math.floor((153 * (mo + (mo > 2 and -3 or 9)) + 2) / 5) + d - 1
-      local doe = yoe * 365 + math.floor(yoe / 4) - math.floor(yoe / 100) + doy
-      local days = era * 146097 + doe - 719468
-      return days * 86400 + h * 3600 + mi * 60 + s - offset
-    end
-
-    local function read_seen_receipts()
-      local seen = {}
-      local res = rex.exec(
-        { "/bin/sh", "-c", "defaults export com.superlogical.rex - | plutil -extract 'Workspace\\.programActivitySeen.receipts' xml1 -o - -" },
-        { timeout = 1, stderr = false }
-      )
-      if not res or not res.ok or type(res.stdout) ~= "string" then
-        return seen
-      end
-      for dict in res.stdout:gmatch("<dict>(.-)</dict>") do
-        local blk = dict:match("<key>block</key>%s*<string>(.-)</string>")
-        local dt = dict:match("<key>date</key>%s*<date>(.-)</date>")
-        local rec = dict:match("<key>record</key>%s*<string>(.-)</string>") or ""
-        if blk and dt then
-          local ep = parse_rfc3339_utc(dt)
-          if ep then
-            local k = blk .. "\0" .. rec
-            if not seen[k] or ep > seen[k] then
-              seen[k] = ep
-            end
-          end
-        end
-      end
-      return seen
-    end
-
-    local seen_receipts = read_seen_receipts()
+    local seen_receipts = session_mru.read_seen_receipts()
     local host_id = git_info.local_host_id()
     local entries = {}
     local cwds = {}
@@ -896,42 +847,14 @@ rex.action {
       if v then
         local tabs = #(v.windows or {})
         local panes = 0
-        local best_status = nil
-        local best_prio = 0
         for _, w in ipairs(v.windows or {}) do
           for _, layer in ipairs(w.layers or {}) do
-            for _, blk in ipairs(layer.blocks or {}) do
-              panes = panes + 1
-              if blk.creator_name == "com.superlogical.terminal" then
-                local st = rex.block.call("com.superlogical.terminal", "program_status", {
-                  session_id = s.session_id,
-                  block_id = blk.block_id,
-                })
-                if st and st.records then
-                  for _, r in ipairs(st.records) do
-                    local state = r.state
-                    local prio = STATUS_PRIORITY[state] or 0
-                    if state == "done" then
-                      local updated_ep = parse_rfc3339_utc(r.updated_at)
-                      local seen_ep = seen_receipts[blk.block_id .. "\0" .. (r.id or "")]
-                      if updated_ep and (not seen_ep or updated_ep > seen_ep) then
-                        state = "done ●"
-                        prio = 2.5
-                      end
-                    end
-                    if prio > best_prio then
-                      best_prio = prio
-                      best_status = state
-                    end
-                  end
-                end
-              end
-            end
+            panes = panes + #(layer.blocks or {})
           end
         end
         tabs_str = string.format("%d %s", tabs, (tabs == 1) and "tab" or "tabs")
         panes_str = string.format("%d %s", panes, (panes == 1) and "pane" or "panes")
-        status_str = best_status or ""
+        status_str = session_mru.session_best_status(v, s.session_id, seen_receipts) or ""
 
         local primary = git_info.session_primary_block(v)
         if primary and (not host_id or primary.host_id == host_id) then
@@ -952,22 +875,10 @@ rex.action {
       })
     end
 
-    for i, e in ipairs(entries) do
-      e.orig_idx = i
-      if e.id == ctx.session_id then
-        e.bucket = 3
-      elseif e.status == "done ●" or e.status == "blocked" then
-        e.bucket = 1
-      else
-        e.bucket = 2
-      end
-    end
-    table.sort(entries, function(a, b)
-      if a.bucket ~= b.bucket then
-        return a.bucket < b.bucket
-      end
-      return a.orig_idx < b.orig_idx
-    end)
+    session_mru.sort_by_switcher(entries, {
+      current_session_id = ctx.session_id,
+      current_position = "bottom",
+    })
 
     local git_by_cwd = git_info.read_cache()
     if not git_by_cwd then

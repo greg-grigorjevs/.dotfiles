@@ -1,6 +1,7 @@
 local M = {}
 
 M.MAX_ENTRIES = 200
+M.STATUS_PRIORITY = { blocked = 5, error = 4, working = 3, done = 2, idle = 1 }
 
 local rand_counter = 0
 do
@@ -278,6 +279,122 @@ function M.focused_session_id()
     return sid
   end
   return nil
+end
+
+function M.parse_rfc3339_utc(str)
+  if type(str) ~= "string" then return nil end
+  local y, mo, d, h, mi, s, rest = str:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)[T ](%d%d):(%d%d):(%d%d)(.*)$")
+  if not y then return nil end
+  y, mo, d, h, mi, s = tonumber(y), tonumber(mo), tonumber(d), tonumber(h), tonumber(mi), tonumber(s)
+  local tz = rest:match("([Zz%+%-][%d:]*)$") or "Z"
+  local offset = 0
+  if tz ~= "Z" and tz ~= "z" and tz ~= "" then
+    local sign, th, tm = tz:match("^([%+%-])(%d%d):?(%d%d)$")
+    if sign then
+      offset = (tonumber(th) * 3600 + tonumber(tm) * 60) * ((sign == "+") and 1 or -1)
+    end
+  end
+  local yy = y - (mo <= 2 and 1 or 0)
+  local era = math.floor(yy / 400)
+  local yoe = yy - era * 400
+  local doy = math.floor((153 * (mo + (mo > 2 and -3 or 9)) + 2) / 5) + d - 1
+  local doe = yoe * 365 + math.floor(yoe / 4) - math.floor(yoe / 100) + doy
+  local days = era * 146097 + doe - 719468
+  return days * 86400 + h * 3600 + mi * 60 + s - offset
+end
+
+function M.read_seen_receipts()
+  local seen = {}
+  local res = rex.exec(
+    { "/bin/sh", "-c", "defaults export com.superlogical.rex - | plutil -extract 'Workspace\\.programActivitySeen.receipts' xml1 -o - -" },
+    { timeout = 1, stderr = false }
+  )
+  if not res or not res.ok or type(res.stdout) ~= "string" then
+    return seen
+  end
+  for dict in res.stdout:gmatch("<dict>(.-)</dict>") do
+    local blk = dict:match("<key>block</key>%s*<string>(.-)</string>")
+    local dt = dict:match("<key>date</key>%s*<date>(.-)</date>")
+    local rec = dict:match("<key>record</key>%s*<string>(.-)</string>") or ""
+    if blk and dt then
+      local ep = M.parse_rfc3339_utc(dt)
+      if ep then
+        local k = blk .. "\0" .. rec
+        if not seen[k] or ep > seen[k] then
+          seen[k] = ep
+        end
+      end
+    end
+  end
+  return seen
+end
+
+function M.session_best_status(view, session_id, seen_receipts)
+  local best_status = nil
+  local best_prio = 0
+  if not view then return best_status end
+
+  for _, w in ipairs(view.windows or {}) do
+    for _, layer in ipairs(w.layers or {}) do
+      for _, blk in ipairs(layer.blocks or {}) do
+        if blk.creator_name == "com.superlogical.terminal" then
+          local st = rex.block.call("com.superlogical.terminal", "program_status", {
+            session_id = session_id,
+            block_id = blk.block_id,
+          })
+          if st and st.records then
+            for _, r in ipairs(st.records) do
+              local state = r.state
+              local prio = M.STATUS_PRIORITY[state] or 0
+              if state == "done" then
+                local updated_ep = M.parse_rfc3339_utc(r.updated_at)
+                local seen_ep = seen_receipts and seen_receipts[blk.block_id .. "\0" .. (r.id or "")]
+                if updated_ep and (not seen_ep or updated_ep > seen_ep) then
+                  state = "done ●"
+                  prio = 2.5
+                end
+              end
+              if prio > best_prio then
+                best_prio = prio
+                best_status = state
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+
+  return best_status
+end
+
+function M.sort_by_switcher(items, opts)
+  local current_id = opts and opts.current_session_id or nil
+  local current_pos = opts and opts.current_position or "bottom"
+  local current_bucket = (current_pos == "top") and 0 or 3
+
+  local orig_idx = {}
+  local bucket = {}
+  for i, item in ipairs(items) do
+    orig_idx[item] = i
+    local id = item.id or item.session_id
+    if current_id and id == current_id then
+      bucket[item] = current_bucket
+    elseif item.status == "done ●" or item.status == "blocked" then
+      bucket[item] = 1
+    else
+      bucket[item] = 2
+    end
+  end
+
+  table.sort(items, function(a, b)
+    if bucket[a] ~= bucket[b] then
+      return bucket[a] < bucket[b]
+    end
+    return orig_idx[a] < orig_idx[b]
+  end)
+
+  return items
 end
 
 return M
