@@ -1,0 +1,221 @@
+#!/usr/bin/env python3
+"""Log completed agentic work and later rework to today's Obsidian daily note."""
+
+import argparse
+import datetime
+import fcntl
+import os
+import re
+import sys
+import tempfile
+from pathlib import Path
+from typing import List, Optional, Tuple
+
+DEFAULT_VAULT = Path(
+    "/Users/grigorijs.grigorjevs/Library/Mobile Documents/iCloud~md~obsidian/Documents/vault"
+)
+SECTION_HEADER = "## Agent Work"
+ENTRY_RE = re.compile(r"^- \*\*\d{2}:\d{2}\*\* ")
+HEADING_RE = re.compile(r"^#{1,2} ")
+LOCK_PATH = Path("/tmp/log-agent-work.lock")
+
+
+def get_vault_path(cli_vault: Optional[str]) -> Path:
+    if cli_vault:
+        return Path(cli_vault).expanduser()
+    env_vault = os.environ.get("OBSIDIAN_VAULT")
+    if env_vault:
+        return Path(env_vault).expanduser()
+    return DEFAULT_VAULT
+
+
+def find_section_bounds(lines: List[str]) -> Tuple[Optional[int], int]:
+    """Return (header_index, end_index_exclusive) for the Agent Work section."""
+    for i, line in enumerate(lines):
+        if line.rstrip("\n") == SECTION_HEADER:
+            for j in range(i + 1, len(lines)):
+                if HEADING_RE.match(lines[j]):
+                    return i, j
+            return i, len(lines)
+    return None, len(lines)
+
+
+def find_entries(lines: List[str], section_start: int, section_end: int) -> List[Tuple[int, int]]:
+    """Return list of (entry_start_idx, entry_end_idx_exclusive) within the section."""
+    entry_starts = [
+        i for i in range(section_start + 1, section_end) if ENTRY_RE.match(lines[i])
+    ]
+    entries = []
+    for idx, start in enumerate(entry_starts):
+        end = entry_starts[idx + 1] if idx + 1 < len(entry_starts) else section_end
+        # Trim trailing blank lines from the entry block so new undernotes stay attached.
+        while end > start + 1 and lines[end - 1].strip() == "":
+            end -= 1
+        entries.append((start, end))
+    return entries
+
+
+def read_lines(note_path: Path) -> List[str]:
+    if not note_path.exists():
+        return []
+    text = note_path.read_text(encoding="utf-8")
+    if not text:
+        return []
+    return text.splitlines(keepends=True)
+
+
+def write_lines_atomic(note_path: Path, lines: List[str]) -> None:
+    note_path.parent.mkdir(parents=True, exist_ok=True)
+    content = "".join(lines)
+    existing_mode = note_path.stat().st_mode if note_path.exists() else 0o644
+    fd, tmp_name = tempfile.mkstemp(dir=str(note_path.parent), prefix=".agent-log-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as tmp_file:
+            tmp_file.write(content)
+        os.chmod(tmp_name, existing_mode)
+        os.replace(tmp_name, note_path)
+    except Exception:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
+        raise
+
+
+def cmd_add(note_path: Path, args: argparse.Namespace) -> int:
+    time_str = args.time or datetime.datetime.now().strftime("%H:%M")
+    context_part = f"`[{args.context}]` " if args.context else ""
+    entry_lines = [f"- **{time_str}** {context_part}{args.summary.strip()}\n"]
+    for note in args.note or []:
+        cleaned = note.strip()
+        if cleaned:
+            entry_lines.append(f"  - {cleaned}\n")
+
+    lines = read_lines(note_path)
+    header_idx, end_idx = find_section_bounds(lines)
+
+    if header_idx is None:
+        if lines:
+            if not lines[-1].endswith("\n"):
+                lines[-1] += "\n"
+            if lines[-1].strip() != "":
+                lines.append("\n")
+        lines.append(f"{SECTION_HEADER}\n")
+        lines.extend(entry_lines)
+    else:
+        insert_at = end_idx
+        while insert_at > header_idx + 1 and lines[insert_at - 1].strip() == "":
+            insert_at -= 1
+        lines[insert_at:insert_at] = entry_lines
+
+    write_lines_atomic(note_path, lines)
+    print(f"Logged to {note_path}:")
+    for line in entry_lines:
+        print(line, end="")
+    return 0
+
+
+def cmd_rework(note_path: Path, args: argparse.Namespace) -> int:
+    if not note_path.exists():
+        print(f"Daily note not found: {note_path}", file=sys.stderr)
+        return 1
+
+    lines = read_lines(note_path)
+    header_idx, end_idx = find_section_bounds(lines)
+    if header_idx is None:
+        print(f"No '{SECTION_HEADER}' section found in {note_path}", file=sys.stderr)
+        return 1
+
+    entries = find_entries(lines, header_idx, end_idx)
+    needle = args.match.lower()
+    matches = [(s, e) for (s, e) in entries if needle in lines[s].lower()]
+
+    if not matches:
+        print(f"No entry matching '{args.match}' in {note_path}", file=sys.stderr)
+        return 1
+    if len(matches) > 1:
+        print(f"Multiple entries match '{args.match}'. Be more specific:", file=sys.stderr)
+        for start, _ in matches:
+            print(f"  {lines[start].rstrip()}", file=sys.stderr)
+        return 1
+
+    start, entry_end = matches[0]
+    time_str = args.time or datetime.datetime.now().strftime("%H:%M")
+    what = args.what.strip()
+    why = (args.why or "").strip()
+    rework_line = f"  - *{time_str}* Reworked: {what} — {why}\n" if why else f"  - *{time_str}* Reworked: {what}\n"
+
+    if not lines[entry_end - 1].endswith("\n"):
+        lines[entry_end - 1] += "\n"
+    lines.insert(entry_end, rework_line)
+
+    write_lines_atomic(note_path, lines)
+    print(f"Updated {note_path}:")
+    print(lines[start], end="")
+    print(rework_line, end="")
+    return 0
+
+
+def cmd_list(note_path: Path) -> int:
+    if not note_path.exists():
+        print(f"No daily note for {note_path.stem}")
+        return 0
+
+    lines = read_lines(note_path)
+    header_idx, end_idx = find_section_bounds(lines)
+    if header_idx is None:
+        print(f"No '{SECTION_HEADER}' section in {note_path.name}")
+        return 0
+
+    entries = find_entries(lines, header_idx, end_idx)
+    if not entries:
+        print(f"No entries in '{SECTION_HEADER}' in {note_path.name}")
+        return 0
+
+    for start, entry_end in entries:
+        for i in range(start, entry_end):
+            print(lines[i], end="")
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Log completed agentic work and rework to an Obsidian daily note."
+    )
+    parser.add_argument("--vault", help="Override Obsidian vault path")
+    parser.add_argument("--date", help="Daily note date in YYYY-MM-DD format (default: today)")
+
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    add_parser = subparsers.add_parser("add", help="Add a completed task entry")
+    add_parser.add_argument("--context", help="Short context tag (e.g. repo name or ticket ID)")
+    add_parser.add_argument("--summary", required=True, help="Concise summary of what was completed")
+    add_parser.add_argument("--note", action="append", help="Optional undernote (repeatable)")
+    add_parser.add_argument("--time", help="Override HH:MM timestamp")
+
+    rework_parser = subparsers.add_parser("rework", help="Add a timestamped rework undernote to an entry")
+    rework_parser.add_argument("--match", required=True, help="Case-insensitive substring matching the entry")
+    rework_parser.add_argument("--what", required=True, help="What was changed or redone")
+    rework_parser.add_argument("--why", help="Why the rework was needed")
+    rework_parser.add_argument("--time", help="Override HH:MM timestamp")
+
+    subparsers.add_parser("list", help="List entries in the Agent Work section")
+
+    args = parser.parse_args()
+    date_str = args.date or datetime.date.today().strftime("%Y-%m-%d")
+    note_path = get_vault_path(args.vault) / f"{date_str}.md"
+
+    with open(LOCK_PATH, "w", encoding="utf-8") as lock_file:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        try:
+            if args.command == "add":
+                return cmd_add(note_path, args)
+            if args.command == "rework":
+                return cmd_rework(note_path, args)
+            if args.command == "list":
+                return cmd_list(note_path)
+        finally:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
