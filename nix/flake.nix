@@ -233,7 +233,6 @@
               ripgrep
               sesh
               starship
-              television
               tmux
               tree
               tree-sitter
@@ -320,7 +319,7 @@
               dotDir = "${homeDir}/.config/nixzsh";
               history.path = "${homeDir}/.zsh_history";
               syntaxHighlighting.enable = true;
-              initExtra = ''
+              initContent = ''
                 source ~/.zshrc
               '';
             };
