@@ -646,59 +646,53 @@ rex.action {
   name  = "sessionizer",
   title = "Sessionizer…",
   run   = function(ctx, args)
-    local res, err = rex.exec({
-      "/bin/sh",
-      "-c",
-      'find "$HOME/dev/work" "$HOME/dev" "$HOME/work" "$HOME/work/zbx/branches" "$HOME/work/zbx" "$HOME/work/zbx/branches/feature" "$HOME" "$HOME/dev/personal" "$HOME/dev/projects" "$HOME/.dotfiles" "$HOME/.dotfiles/nvim/.config" -mindepth 1 -maxdepth 1 -type d ! -name .git -exec stat -f "%B %N" {} + 2>/dev/null | sort -rn | cut -d " " -f 2-',
-    })
-    if not res then error(err, 0) end
+    local view = rex.session.view {}
+    if not view or not view.active_window_id then return end
 
-    local home = os.getenv("HOME")
-    local items = {}
-    local seen = {}
-    for line in (res.stdout .. "\n"):gmatch("([^\r\n]*)\r?\n") do
-      local dir = line:gsub("/+$", "")
-      if dir ~= "" and not seen[dir] then
-        seen[dir] = true
-        local subtitle = dir
-        if home and dir:sub(1, #home + 1) == home .. "/" then
-          subtitle = "~" .. dir:sub(#home + 1)
+    local win
+    for _, w in ipairs(view.windows or {}) do
+      if w.window_id == view.active_window_id then
+        win = w
+        break
+      end
+    end
+    if not win then return end
+
+    for _, layer in ipairs(win.layers or {}) do
+      if layer.kind == "floating" then
+        for _, blk in ipairs(layer.blocks or {}) do
+          if blk.label == "sessionizer" then
+            local _, serr = rex.session.set_layer_state {
+              layer_id = layer.layer_id,
+              state = "normal",
+              focus = true,
+            }
+            if serr ~= nil then error(serr, 0) end
+            return
+          end
         end
-        table.insert(items, {
-          id = dir,
-          title = basename(dir) or dir,
-          subtitle = subtitle,
-          icon = "folder",
-        })
-        if #items >= 2000 then break end
       end
     end
 
-    local dir = rex.ui.pick {
-      title = "Sessionizer",
-      placeholder = "Filter directories…",
-      items = items,
-    }
-    if dir == nil then return end
-
-    local label = (basename(dir) or "session"):gsub("%.", "_")
-    local created, cerr = rex.call("session.create", {
-      label = label,
-      initial_windows = {
-        {
-          layout = rex.layout.block {
-            flavor = "com.superlogical.terminal.shell",
-            options = { cwd = dir },
-          },
+    local home = os.getenv("HOME")
+    local env = {}
+    if ctx.session_id then
+      env.REX_PREV_SESSION_ID = ctx.session_id
+    end
+    local _, lerr = rex.session.new_layer {
+      window_id = win.window_id,
+      bounds = { 0.1, 0.1, 0.8, 0.8 },
+      focus = true,
+      layout = rex.layout.block {
+        flavor = "com.superlogical.terminal.shell",
+        label = "sessionizer",
+        options = {
+          command = { home .. "/.dotfiles/bin/rex-sessionizer" },
+          env = env,
         },
       },
-    })
-    if cerr ~= nil then error(cerr, 0) end
-    if ctx.session_id then
-      session_mru.touch(ctx.session_id)
-    end
-    session_mru.touch(created.session_id)
-    rex.client.queue("session.select", { session_id = created.session_id })
+    }
+    if lerr ~= nil then error(lerr, 0) end
   end,
 }
 

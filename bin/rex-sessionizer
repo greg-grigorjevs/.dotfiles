@@ -1,0 +1,74 @@
+#!/bin/bash
+set -euo pipefail
+
+export PATH="$HOME/.nix-profile/bin:/opt/homebrew/bin:/usr/local/bin:$HOME/.dotfiles/bin:$HOME/.local/bin:$PATH"
+
+selected=$(
+    find \
+        "$HOME/dev/work" \
+        "$HOME/dev" \
+        "$HOME/work" \
+        "$HOME/work/zbx/branches" \
+        "$HOME/work/zbx" \
+        "$HOME/work/zbx/branches/feature" \
+        "$HOME" \
+        "$HOME/dev/personal" \
+        "$HOME/dev/projects" \
+        "$HOME/.dotfiles" \
+        "$HOME/.dotfiles/nvim/.config" \
+        -mindepth 1 -maxdepth 1 -type d ! -name .git \
+        -exec stat -f "%B %N" {} + 2>/dev/null \
+    | sort -rn \
+    | awk '{ sub(/^[0-9]+ /, ""); sub(/\/+$/, ""); if ($0 != "" && !seen[$0]++) print }' \
+    | awk -v home="$HOME" '{
+        display = $0
+        if (home != "" && index($0, home "/") == 1) {
+            display = "~" substr($0, length(home) + 1)
+        }
+        print display "\t" $0
+    }' \
+    | fzf \
+        --delimiter='\t' \
+        --with-nth=1 \
+        --prompt='Sessionizer > ' \
+        --layout=reverse \
+        --info=inline \
+        --height=100% \
+    | cut -f2-
+) || true
+
+if [[ -z "${selected:-}" ]]; then
+    exit 0
+fi
+
+label=$(basename "$selected" | tr . _)
+
+rex=""
+if [[ -n ${REX_BIN_DIR:-} && -x "${REX_BIN_DIR}/rex" ]]; then
+    rex="${REX_BIN_DIR}/rex"
+elif command -v rex >/dev/null 2>&1; then
+    rex=$(command -v rex)
+else
+    rex="/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"
+fi
+
+session_id=$("$rex" new "$label" -c "$selected" --json | jq -er '.session_id') || exit $?
+
+# Keep session_mru.lua ordering in sync.
+state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/rex"
+state_file="$state_dir/session-mru.json"
+mkdir -p "$state_dir"
+jq -n \
+    --arg prev "${REX_PREV_SESSION_ID:-}" \
+    --arg next "$session_id" \
+    --argjson now "$(date +%s)" \
+    --slurpfile existing <(if [[ -f "$state_file" ]]; then cat "$state_file"; else printf '{"order":[]}'; fi) \
+    '
+    ($existing[0].order // []) as $old
+    | ([ $next, (if $prev != "" then $prev else empty end) ] + $old)
+    | reduce .[] as $id ([]; if ($id != "") and (index($id) == null) then . + [$id] else . end)
+    | { updated_at: $now, order: .[0:200] }
+    ' > "$state_file.tmp" && mv "$state_file.tmp" "$state_file"
+
+"$rex" do session.select "session_id=$session_id" >/dev/null 2>&1 \
+    || printf 'Created Rex session %s (%s). Enable Remote Control in Rex Settings -> General to auto-switch.\n' "$label" "$session_id" >&2
