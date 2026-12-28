@@ -35,7 +35,7 @@ use crate::actions::{
     open_lazygit_for_task,
     run_zb_worktree_versions, worktree_version_options, AttachmentOpenMode,
 };
-use crate::agent_log::{load_agent_logs, AgentLogEntry};
+use crate::agent_log::{AgentLogCache, AgentLogEntry};
 use crate::config::HubConfig;
 use crate::db::{get_kv, mark_task_read, open_db, set_kv, touch_task_interacted};
 use crate::fuzzy::score_task;
@@ -266,7 +266,7 @@ pub struct AppState {
     pub attachment_preview_cache: HashMap<String, Result<CachedPreview, String>>,
     pub attachment_preview_inflight: HashSet<String>,
     pub worktree_picker: Option<WorktreePickerState>,
-    pub agent_logs: HashMap<String, Vec<AgentLogEntry>>,
+    pub agent_log_cache: AgentLogCache,
     pub should_quit: bool,
 }
 
@@ -304,7 +304,7 @@ impl AppState {
             attachment_preview_cache: HashMap::new(),
             attachment_preview_inflight: HashSet::new(),
             worktree_picker: None,
-            agent_logs: HashMap::new(),
+            agent_log_cache: AgentLogCache::default(),
             should_quit: false,
         }
     }
@@ -561,8 +561,7 @@ pub fn render(frame: &mut Frame, state: &mut AppState) {
     };
 
     let selected_agent_logs: &[AgentLogEntry] = selected_task_ref
-        .and_then(|t| state.agent_logs.get(&t.key))
-        .map(Vec::as_slice)
+        .map(|t| state.agent_log_cache.get(&t.key))
         .unwrap_or(&[]);
 
     let detail_res = render_task_detail(
@@ -1408,7 +1407,7 @@ fn close_attachment_picker(state: &mut AppState) {
 
 fn reload_from_db(db: &Connection, config: &HubConfig, state: &mut AppState) {
     state.now_ms_val = now_ms();
-    state.agent_logs = load_agent_logs(&config.obsidian_vault);
+    state.agent_log_cache.refresh(&config.obsidian_vault);
     if let Ok(next) = build_snapshot(db, config) {
         state.snapshot = next;
         if state.selected_key.is_none() {
@@ -2001,7 +2000,7 @@ pub fn run_tui(
 ) -> Result<(), String> {
     let initial = build_snapshot(db, config)?;
     let mut state = AppState::new(initial);
-    state.agent_logs = load_agent_logs(&config.obsidian_vault);
+    state.agent_log_cache.refresh(&config.obsidian_vault);
     if let Some(persisted) = load_ui_state(db) {
         state.apply_persisted_state(persisted);
     }

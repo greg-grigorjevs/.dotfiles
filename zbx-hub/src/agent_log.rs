@@ -1,7 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::time::SystemTime;
 
 use regex::Regex;
 
@@ -137,46 +138,104 @@ pub fn parse_daily_note(date: &str, content: &str) -> Vec<(Vec<String>, AgentLog
     results
 }
 
-pub fn load_agent_logs(vault_path: &Path) -> HashMap<String, Vec<AgentLogEntry>> {
-    let mut by_ticket: HashMap<String, Vec<AgentLogEntry>> = HashMap::new();
-    let Ok(read_dir) = fs::read_dir(vault_path) else {
-        return by_ticket;
-    };
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileStamp {
+    modified: Option<SystemTime>,
+    len: u64,
+}
 
-    let mut date_files: Vec<(String, std::path::PathBuf)> = Vec::new();
-    for entry in read_dir.flatten() {
-        let file_name = entry.file_name();
-        let Some(name) = file_name.to_str() else {
-            continue;
-        };
-        if let Some(caps) = date_file_re().captures(name) {
-            if let Some(date) = caps.get(1) {
-                date_files.push((date.as_str().to_string(), entry.path()));
+#[derive(Debug, Default)]
+pub struct AgentLogCache {
+    files: HashMap<PathBuf, (FileStamp, Vec<(Vec<String>, AgentLogEntry)>)>,
+    pub by_ticket: HashMap<String, Vec<AgentLogEntry>>,
+}
+
+impl AgentLogCache {
+    pub fn refresh(&mut self, vault_path: &Path) -> bool {
+        let Ok(read_dir) = fs::read_dir(vault_path) else {
+            if self.files.is_empty() {
+                return false;
             }
-        }
-    }
-
-    for (date, path) in date_files {
-        let Ok(content) = fs::read_to_string(&path) else {
-            continue;
+            self.files.clear();
+            self.by_ticket.clear();
+            return true;
         };
-        for (keys, log_entry) in parse_daily_note(&date, &content) {
-            for key in keys {
-                by_ticket.entry(key).or_default().push(log_entry.clone());
+
+        let mut seen = HashSet::new();
+        let mut changed = false;
+
+        for entry in read_dir.flatten() {
+            let file_name = entry.file_name();
+            let Some(name) = file_name.to_str() else {
+                continue;
+            };
+            let Some(caps) = date_file_re().captures(name) else {
+                continue;
+            };
+            let Some(date_match) = caps.get(1) else {
+                continue;
+            };
+            let path = entry.path();
+            seen.insert(path.clone());
+
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            let stamp = FileStamp {
+                modified: meta.modified().ok(),
+                len: meta.len(),
+            };
+            if self
+                .files
+                .get(&path)
+                .is_some_and(|(cached_stamp, _)| *cached_stamp == stamp)
+            {
+                continue;
             }
+
+            let Ok(content) = fs::read_to_string(&path) else {
+                continue;
+            };
+            let parsed = parse_daily_note(date_match.as_str(), &content);
+            self.files.insert(path, (stamp, parsed));
+            changed = true;
         }
+
+        let before = self.files.len();
+        self.files.retain(|path, _| seen.contains(path));
+        if self.files.len() != before {
+            changed = true;
+        }
+
+        if changed {
+            let mut by_ticket: HashMap<String, Vec<AgentLogEntry>> = HashMap::new();
+            for (_, entries) in self.files.values() {
+                for (keys, log_entry) in entries {
+                    for key in keys {
+                        by_ticket.entry(key.clone()).or_default().push(log_entry.clone());
+                    }
+                }
+            }
+            for entries in by_ticket.values_mut() {
+                entries.sort_by(|a, b| b.date.cmp(&a.date).then_with(|| b.time.cmp(&a.time)));
+            }
+            self.by_ticket = by_ticket;
+        }
+
+        changed
     }
 
-    for entries in by_ticket.values_mut() {
-        entries.sort_by(|a, b| b.date.cmp(&a.date).then_with(|| b.time.cmp(&a.time)));
+    pub fn get(&self, ticket_key: &str) -> &[AgentLogEntry] {
+        self.by_ticket
+            .get(ticket_key)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
     }
-
-    by_ticket
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{load_agent_logs, parse_daily_note};
+    use super::{parse_daily_note, AgentLogCache};
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -225,13 +284,49 @@ mod tests {
         )
         .expect("write");
 
-        let logs = load_agent_logs(&dir);
+        let mut cache = AgentLogCache::default();
+        cache.refresh(&dir);
         let _ = fs::remove_dir_all(&dir);
 
-        let entries = logs.get("ZBX-100").expect("entries");
+        let entries = cache.get("ZBX-100");
         assert_eq!(entries.len(), 3);
         assert_eq!(entries[0].summary, "Third");
         assert_eq!(entries[1].summary, "Second");
         assert_eq!(entries[2].summary, "First");
+    }
+
+    #[test]
+    fn cache_skips_unchanged_and_tracks_updates_and_deletes() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("time")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("zbx-hub-agent-log-cache-test-{stamp}"));
+        fs::create_dir_all(&dir).expect("mkdir");
+        let note = dir.join("2026-12-28.md");
+        fs::write(
+            &note,
+            "## Agent Work\n- **10:00** [ZBX-200](zbx-hub://open/ZBX-200) Initial\n",
+        )
+        .expect("write");
+
+        let mut cache = AgentLogCache::default();
+        assert!(cache.refresh(&dir));
+        assert_eq!(cache.get("ZBX-200").len(), 1);
+        assert!(!cache.refresh(&dir));
+
+        fs::write(
+            &note,
+            "## Agent Work\n- **10:00** [ZBX-200](zbx-hub://open/ZBX-200) Initial\n  - *10:05* Reworked: Fixed — typo\n",
+        )
+        .expect("update");
+        assert!(cache.refresh(&dir));
+        assert_eq!(cache.get("ZBX-200")[0].notes.len(), 1);
+
+        fs::remove_file(&note).expect("remove");
+        assert!(cache.refresh(&dir));
+        assert!(cache.get("ZBX-200").is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
