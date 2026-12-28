@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# -ne 1 || "$1" == "-h" || "$1" == "--help" ]]; then
+    echo "Usage: $(basename "$0") <path/to/App.app>" >&2
+    exit $([[ "${1:-}" == "-h" || "${1:-}" == "--help" ]] && echo 0 || echo 1)
+fi
+
+APP_BUNDLE="$1"
+if [[ ! -d "$APP_BUNDLE" ]]; then
+    echo "Error: app bundle not found at $APP_BUNDLE" >&2
+    exit 1
+fi
+
+IDENTITIES="$(security find-identity -v -p codesigning 2>/dev/null || true)"
+SIGN_IDENTITY="${CODESIGN_IDENTITY:-}"
+SIGN_LABEL=""
+
+if [[ -n "$SIGN_IDENTITY" ]]; then
+    SIGN_LABEL="$SIGN_IDENTITY"
+else
+    for candidate in "Greg Dev" "NoMouse Dev"; do
+        SIGN_IDENTITY="$(printf '%s\n' "$IDENTITIES" | awk -v name="\"$candidate\"" 'index($0, name) { print $2; exit }')"
+        if [[ -n "$SIGN_IDENTITY" ]]; then
+            SIGN_LABEL="$candidate ($SIGN_IDENTITY)"
+            break
+        fi
+    done
+
+    if [[ -z "$SIGN_IDENTITY" ]]; then
+        SIGN_IDENTITY="$(printf '%s\n' "$IDENTITIES" | awk '/"Apple Development:/ || /"Developer ID Application:/ { print $2; exit }')"
+        if [[ -n "$SIGN_IDENTITY" ]]; then
+            SIGN_LABEL="$(printf '%s\n' "$IDENTITIES" | awk -v id="$SIGN_IDENTITY" '$2 == id { sub(/^.*"/, "\""); print; exit }')"
+        else
+            SIGN_IDENTITY="-"
+            SIGN_LABEL="ad-hoc (-)"
+        fi
+    fi
+fi
+
+echo "Signing $(basename "$APP_BUNDLE") with ${SIGN_LABEL}..."
+codesign --force --deep --sign "$SIGN_IDENTITY" "$APP_BUNDLE"
+codesign --verify --deep --strict "$APP_BUNDLE"
+
+if [[ "$SIGN_IDENTITY" == "-" ]]; then
+    echo "Tip: Signed ad-hoc, so macOS will reset Accessibility permission on rebuilds."
+    echo "     Run ~/.dotfiles/bin/setup-dev-signing once (or nixrebuild) to create a local \"Greg Dev\" certificate."
+fi

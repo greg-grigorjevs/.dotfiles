@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+CERT_NAME="${1:-Greg Dev}"
+KEYCHAIN="${KEYCHAIN:-$HOME/Library/Keychains/login.keychain-db}"
+
+if security find-identity -v -p codesigning "$KEYCHAIN" 2>/dev/null | grep -qF "\"$CERT_NAME\""; then
+    echo "Code signing identity \"$CERT_NAME\" is already installed and trusted in $KEYCHAIN."
+    exit 0
+fi
+
+TMPDIR_WORK="$(mktemp -d)"
+trap 'rm -rf "$TMPDIR_WORK"' EXIT
+
+if security find-identity -p codesigning "$KEYCHAIN" 2>/dev/null | grep -qF "\"$CERT_NAME\""; then
+    echo "Found existing untrusted identity \"$CERT_NAME\"; exporting certificate to trust it for code signing..."
+    security find-certificate -c "$CERT_NAME" -p "$KEYCHAIN" > "$TMPDIR_WORK/cert.pem"
+    security add-trusted-cert -r trustRoot -p codeSign -k "$KEYCHAIN" "$TMPDIR_WORK/cert.pem"
+else
+    echo "Creating self-signed Code Signing certificate \"$CERT_NAME\"..."
+
+    cat > "$TMPDIR_WORK/openssl.cnf" <<EOF
+[req]
+distinguished_name = dn
+x509_extensions = codesign
+prompt = no
+
+[dn]
+CN = $CERT_NAME
+
+[codesign]
+basicConstraints = critical, CA:false
+keyUsage = critical, digitalSignature
+extendedKeyUsage = critical, codeSigning
+subjectKeyIdentifier = hash
+EOF
+
+    /usr/bin/openssl req -x509 -newkey rsa:2048 -nodes \
+        -keyout "$TMPDIR_WORK/key.pem" \
+        -out "$TMPDIR_WORK/cert.pem" \
+        -days 3650 \
+        -config "$TMPDIR_WORK/openssl.cnf"
+
+    P12_PASS="$(/usr/bin/openssl rand -hex 16)"
+
+    /usr/bin/openssl pkcs12 -export \
+        -inkey "$TMPDIR_WORK/key.pem" \
+        -in "$TMPDIR_WORK/cert.pem" \
+        -out "$TMPDIR_WORK/cert.p12" \
+        -passout "pass:$P12_PASS"
+
+    echo "Importing identity into $KEYCHAIN..."
+    security import "$TMPDIR_WORK/cert.p12" \
+        -k "$KEYCHAIN" \
+        -f pkcs12 \
+        -P "$P12_PASS" \
+        -T /usr/bin/codesign \
+        -T /usr/bin/security
+
+    echo "Trusting certificate for Code Signing (macOS may prompt for your password or Touch ID)..."
+    security add-trusted-cert -r trustRoot -p codeSign -k "$KEYCHAIN" "$TMPDIR_WORK/cert.pem"
+fi
+
+if security find-identity -v -p codesigning "$KEYCHAIN" 2>/dev/null | grep -qF "\"$CERT_NAME\""; then
+    echo ""
+    echo "Success! Valid code signing identity \"$CERT_NAME\" is ready:"
+    security find-identity -v -p codesigning "$KEYCHAIN" | grep -F "\"$CERT_NAME\""
+else
+    echo "Error: Failed to verify \"$CERT_NAME\" as a valid code signing identity in $KEYCHAIN." >&2
+    exit 1
+fi
