@@ -8,6 +8,7 @@ description: Log completed agentic tasks and later rework to today's Obsidian da
 - Do **not** log tasks that are still in progress, failed attempts, or pure Q&A.
 - When a task or change is finished and verified, add an entry with a concise summary, context (repo or ticket if applicable), and optional undernotes for key decisions or caveats:
   - `~/.dotfiles/bin/log-agent-work add --context "<repo-or-ticket>" --summary "<what was done>"` (repeat `--note "<text>"` if needed).
+  - For changes inside `~/.dotfiles`, include the specific subfolder(s) in `--context` (e.g., `dotfiles/zbx-hub`, `dotfiles/bin`, `dotfiles/rex`, `dotfiles/gemini`) instead of just `dotfiles`.
 - When a previously logged task needs to be reworked or redone later, add a timestamped undernote to that entry explaining what changed and why (run `log-agent-work list` first if unsure of the entry text):
   - `~/.dotfiles/bin/log-agent-work rework --match "<substring>" --what "<what changed>" --why "<why>"`
 - If sandbox permissions block writing to the Obsidian vault, re-run the `log-agent-work` command with `BypassSandbox: true`.

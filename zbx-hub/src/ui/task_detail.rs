@@ -952,30 +952,54 @@ pub fn render_task_detail(
                 ));
             } else {
                 for entry in agent_logs {
-                    let ctx_prefix = match &entry.context {
-                        Some(ctx) if ctx != &task.key => format!(" [{ctx}]"),
-                        _ => String::new(),
+                    let has_rework = entry.notes.iter().any(|n| n.contains("Reworked:"));
+                    let border_color = if has_rework {
+                        theme::YELLOW
+                    } else {
+                        theme::ACCENT
                     };
-                    let mut block_lines = vec![Line::styled(
-                        format!("{} {}{ctx_prefix}  {}", entry.date, entry.time, entry.summary),
+                    let mut header_spans = vec![
+                        Span::styled(entry.date.clone(), Style::default().fg(theme::DIM)),
+                        Span::raw(" "),
+                        Span::styled(
+                            entry.time.clone(),
+                            Style::default()
+                                .fg(theme::TEXT)
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                    ];
+                    header_spans.push(Span::styled(
+                        format!("  {}", entry.summary),
                         Style::default()
-                            .fg(theme::TEXT)
+                            .fg(theme::ACCENT)
                             .add_modifier(Modifier::BOLD),
-                    )];
+                    ));
+                    if let Some(ctx) = &entry.context {
+                        if ctx != &task.key {
+                            header_spans.push(Span::styled(
+                                format!(" [{ctx}]"),
+                                Style::default().fg(theme::PURPLE),
+                            ));
+                        }
+                    }
+                    let mut block_lines = vec![Line::from(header_spans)];
                     for note in &entry.notes {
                         let is_rework = note.contains("Reworked:");
-                        let display_note = note.replace('*', "");
-                        let note_color = if is_rework {
-                            theme::YELLOW
+                        let display_note = note
+                            .trim_start_matches("🟡 ")
+                            .trim_start_matches("↺ ")
+                            .replace('*', "");
+                        let (bullet, bullet_color, note_color) = if is_rework {
+                            ("  ↺ ", theme::YELLOW, theme::YELLOW)
                         } else {
-                            theme::MUTED
+                            ("  • ", theme::DIM, theme::MUTED)
                         };
-                        block_lines.push(Line::styled(
-                            format!("  - {display_note}"),
-                            Style::default().fg(note_color),
-                        ));
+                        block_lines.push(Line::from(vec![
+                            Span::styled(bullet, Style::default().fg(bullet_color)),
+                            Span::styled(display_note, Style::default().fg(note_color)),
+                        ]));
                     }
-                    push_bordered_block(&mut content_lines, theme::ACCENT, block_lines);
+                    push_bordered_block(&mut content_lines, border_color, block_lines);
                     content_lines.push(Line::raw(""));
                 }
             }

@@ -24,7 +24,16 @@ fn date_file_re() -> &'static Regex {
 
 fn entry_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"^- \*\*(\d{2}:\d{2})\*\* (.*)$").expect("valid entry regex"))
+    RE.get_or_init(|| {
+        Regex::new(r"^- (?:<span[^>]*>)?\*\*(\d{2}:\d{2})\*\*(?:</span>)? (.*)$")
+            .expect("valid entry regex")
+    })
+}
+
+fn strip_html_tags(text: &str) -> String {
+    static TAG_RE: OnceLock<Regex> = OnceLock::new();
+    let re = TAG_RE.get_or_init(|| Regex::new(r"</?(?:span|em)(?:\s[^>]*)?>").expect("tag regex"));
+    re.replace_all(text, "").into_owned()
 }
 
 fn heading_re() -> &'static Regex {
@@ -44,6 +53,24 @@ fn backtick_context_re() -> &'static Regex {
     RE.get_or_init(|| {
         Regex::new(r"^`\[([^\]]+)\]`\s*(.*)$").expect("valid backtick context regex")
     })
+}
+
+fn plain_context_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^\[([^\]]+)\]\s*(.*)$").expect("valid plain context regex"))
+}
+
+fn trailing_linked_context_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"^(.*?)\s+\[([^\]]+)\]\(zbx-hub://[^)]+\)$")
+            .expect("valid trailing link context regex")
+    })
+}
+
+fn trailing_plain_context_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^(.*?)\s+\[([^\]]+)\]$").expect("valid trailing plain regex"))
 }
 
 fn key_re() -> &'static Regex {
@@ -68,7 +95,8 @@ fn extract_all_keys(text: &str) -> Vec<String> {
 fn parse_entry_header(date: &str, line: &str) -> Option<(AgentLogEntry, Vec<String>)> {
     let caps = entry_re().captures(line)?;
     let time = caps.get(1)?.as_str().to_string();
-    let rest = caps.get(2)?.as_str().trim();
+    let rest_raw = strip_html_tags(caps.get(2)?.as_str());
+    let rest = rest_raw.trim();
 
     let (context, summary) = if let Some(c) = linked_context_re().captures(rest) {
         (
@@ -80,9 +108,31 @@ fn parse_entry_header(date: &str, line: &str) -> Option<(AgentLogEntry, Vec<Stri
             Some(c.get(1)?.as_str().trim().to_string()),
             c.get(2)?.as_str().trim().to_string(),
         )
+    } else if let Some(c) = plain_context_re().captures(rest) {
+        (
+            Some(c.get(1)?.as_str().trim().to_string()),
+            c.get(2)?.as_str().trim().to_string(),
+        )
+    } else if let Some(c) = trailing_linked_context_re().captures(rest) {
+        (
+            Some(c.get(2)?.as_str().trim().to_string()),
+            c.get(1)?.as_str().trim().to_string(),
+        )
+    } else if let Some(c) = trailing_plain_context_re().captures(rest) {
+        (
+            Some(c.get(2)?.as_str().trim().to_string()),
+            c.get(1)?.as_str().trim().to_string(),
+        )
     } else {
         (None, rest.to_string())
     };
+
+    let summary = summary
+        .strip_prefix("**")
+        .and_then(|s| s.strip_suffix("**"))
+        .unwrap_or(&summary)
+        .trim()
+        .to_string();
 
     let mut keys = Vec::new();
     if let Some(ref ctx) = context {
@@ -127,7 +177,8 @@ pub fn parse_daily_note(date: &str, content: &str) -> Vec<(Vec<String>, AgentLog
         }
         if let Some(note) = trimmed_end.strip_prefix("  - ") {
             if let Some((_, last_entry)) = results.last_mut() {
-                let cleaned = note.trim();
+                let cleaned = strip_html_tags(note);
+                let cleaned = cleaned.trim();
                 if !cleaned.is_empty() {
                     last_entry.notes.push(cleaned.to_string());
                 }

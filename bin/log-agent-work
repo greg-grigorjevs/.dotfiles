@@ -15,9 +15,14 @@ DEFAULT_VAULT = Path(
     "/Users/grigorijs.grigorjevs/Library/Mobile Documents/iCloud~md~obsidian/Documents/vault"
 )
 SECTION_HEADER = "## Agent Work"
-ENTRY_RE = re.compile(r"^- \*\*\d{2}:\d{2}\*\* ")
+ENTRY_RE = re.compile(r"^- (?:<span[^>]*>)?\*\*\d{2}:\d{2}\*\*")
 TICKET_RE = re.compile(r"\b(ZBX(?:NEXT)?-\d+)\b", re.IGNORECASE)
 HEADING_RE = re.compile(r"^#{1,2} ")
+
+COLOR_DOTFILES = "#bb9af7"
+COLOR_OTHER = "#ff9e64"
+COLOR_SUMMARY = "#7aa2f7"
+COLOR_REWORK = "#e0af68"
 LOCK_PATH = Path("/tmp/log-agent-work.lock")
 
 
@@ -88,14 +93,18 @@ def format_context(context: Optional[str]) -> str:
     match = TICKET_RE.search(cleaned)
     if match:
         ticket_key = match.group(1).upper()
-        return f"[{cleaned}](zbx-hub://open/{ticket_key}) "
-    return f"`[{cleaned}]` "
+        return f" [{cleaned}](zbx-hub://open/{ticket_key})"
+    color = COLOR_DOTFILES if cleaned.lower().startswith(("dotfiles", ".dotfiles")) else COLOR_OTHER
+    return f' <span style="color:{color}">[{cleaned}]</span>'
 
 
 def cmd_add(note_path: Path, args: argparse.Namespace) -> int:
     time_str = args.time or datetime.datetime.now().strftime("%H:%M")
     context_part = format_context(args.context)
-    entry_lines = [f"- **{time_str}** {context_part}{args.summary.strip()}\n"]
+    entry_lines = [
+        f'- **{time_str}** '
+        f'<span style="color:{COLOR_SUMMARY}">**{args.summary.strip()}**</span>{context_part}\n'
+    ]
     for note in args.note or []:
         cleaned = note.strip()
         if cleaned:
@@ -116,6 +125,10 @@ def cmd_add(note_path: Path, args: argparse.Namespace) -> int:
         insert_at = end_idx
         while insert_at > header_idx + 1 and lines[insert_at - 1].strip() == "":
             insert_at -= 1
+        if insert_at > header_idx + 1:
+            if not lines[insert_at - 1].endswith("\n"):
+                lines[insert_at - 1] += "\n"
+            entry_lines.insert(0, "\n")
         lines[insert_at:insert_at] = entry_lines
 
     write_lines_atomic(note_path, lines)
@@ -153,7 +166,8 @@ def cmd_rework(note_path: Path, args: argparse.Namespace) -> int:
     time_str = args.time or datetime.datetime.now().strftime("%H:%M")
     what = args.what.strip()
     why = (args.why or "").strip()
-    rework_line = f"  - *{time_str}* Reworked: {what} — {why}\n" if why else f"  - *{time_str}* Reworked: {what}\n"
+    rework_prefix = f'<span style="color:{COLOR_REWORK}"><em>{time_str}</em> Reworked:</span>'
+    rework_line = f"  - {rework_prefix} {what} — {why}\n" if why else f"  - {rework_prefix} {what}\n"
 
     if not lines[entry_end - 1].endswith("\n"):
         lines[entry_end - 1] += "\n"
