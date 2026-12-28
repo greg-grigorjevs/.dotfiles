@@ -375,10 +375,10 @@ impl AppState {
             let mut items: Vec<TaskRecord> = base.into_iter().cloned().collect();
             if self.sort_mode == SortMode::Recent {
                 items.sort_by(|a, b| {
-                    b.is_active_work
-                        .cmp(&a.is_active_work)
-                        .then_with(|| (b.last_worked_at_ms > 0).cmp(&(a.last_worked_at_ms > 0)))
+                    (b.last_worked_at_ms > 0)
+                        .cmp(&(a.last_worked_at_ms > 0))
                         .then_with(|| b.last_worked_at_ms.cmp(&a.last_worked_at_ms))
+                        .then_with(|| b.is_active_work.cmp(&a.is_active_work))
                         .then_with(|| b.updated_at_ms.cmp(&a.updated_at_ms))
                         .then_with(|| a.key.cmp(&b.key))
                 });
@@ -1496,6 +1496,7 @@ fn handle_key_event(
                     .collect();
                 if !versions.is_empty() {
                     let _ = touch_task_interacted(db, &ticket_key, now_ms());
+                    reload_from_db(db, config, state);
                     start_worktree_setup(state, config, tx, ticket_key, versions);
                 }
             }
@@ -1727,6 +1728,7 @@ fn handle_key_event(
                         );
                     } else if versions.len() == 1 && !from_supported_fallback {
                         let _ = touch_task_interacted(db, &ticket_key, now_ms());
+                        reload_from_db(db, config, state);
                         let single_versions = versions.clone();
                         state.worktree_picker = Some(WorktreePickerState {
                             ticket_key: ticket_key.clone(),
@@ -2052,6 +2054,7 @@ pub fn run_tui(db: &Connection, config: &HubConfig) -> Result<(), String> {
                                 state.worktree_picker = None;
                             }
                             state.show_toast(format!("Worktree ready for {ticket_key}"), false);
+                            reload_from_db(db, config, &mut state);
                             spawn_sync(config, &tx, &mut state, false);
                         }
                         Err(err) => {
@@ -2949,7 +2952,7 @@ mod tests {
         assert_eq!(state.sort_mode, SortMode::Recent);
         assert_eq!(
             state.filtered_tasks().iter().map(|t| t.key.as_str()).collect::<Vec<_>>(),
-            vec!["ZBX-10003", "ZBX-10002", "ZBX-10001"]
+            vec!["ZBX-10002", "ZBX-10003", "ZBX-10001"]
         );
 
         save_ui_state(&db, &state).expect("save_ui_state should succeed");
