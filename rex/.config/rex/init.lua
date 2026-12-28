@@ -412,7 +412,93 @@ rex.action {
 
 rex.bind("ctrl+alt+v", "focus_app", { app = "nvim" })
 rex.bind("ctrl+alt+o", "focus_app", { app = "opencode" })
-rex.bind("ctrl+alt+l", "focus_app", { app = "lazygit" })
+
+rex.action {
+  name  = "toggle_lazygit",
+  title = "Toggle Lazygit",
+  run   = function(ctx, args)
+    local view = rex.session.view {}
+    if not view or not view.active_window_id then return end
+
+    local win
+    for _, w in ipairs(view.windows or {}) do
+      if w.window_id == view.active_window_id then
+        win = w
+        break
+      end
+    end
+    if not win then return end
+
+    local lazygit_layer
+    for _, layer in ipairs(win.layers or {}) do
+      if layer.kind == "floating" then
+        for _, blk in ipairs(layer.blocks or {}) do
+          if blk.label == "lazygit" then
+            lazygit_layer = layer
+            break
+          end
+        end
+        if lazygit_layer then break end
+      end
+    end
+
+    if lazygit_layer then
+      if lazygit_layer.state == "minimized" then
+        local _, serr = rex.session.set_layer_state {
+          layer_id = lazygit_layer.layer_id,
+          state = "normal",
+          focus = true,
+        }
+        if serr ~= nil then error(serr, 0) end
+      else
+        local focused_in_lazygit = false
+        for _, blk in ipairs(lazygit_layer.blocks or {}) do
+          if blk.block_id == win.focused_block_id then
+            focused_in_lazygit = true
+            break
+          end
+        end
+        if focused_in_lazygit then
+          local _, serr = rex.session.set_layer_state {
+            layer_id = lazygit_layer.layer_id,
+            state = "minimized",
+          }
+          if serr ~= nil then error(serr, 0) end
+        else
+          local _, serr = rex.session.set_layer_state {
+            layer_id = lazygit_layer.layer_id,
+            state = "normal",
+            focus = true,
+          }
+          if serr ~= nil then error(serr, 0) end
+        end
+      end
+      return
+    end
+
+    local cwd = block_cwd(ctx.block_id)
+    local _, lerr = rex.session.new_layer {
+      window_id = win.window_id,
+      bounds = { 0.1, 0.1, 0.8, 0.8 },
+      focus = true,
+      layout = rex.layout.block {
+        flavor = "com.superlogical.terminal.shell",
+        label = "lazygit",
+        options = {
+          cwd = cwd,
+          command = {
+            "/bin/sh",
+            "-c",
+            'export PATH="$HOME/.nix-profile/bin:/opt/homebrew/bin:/usr/local/bin:$HOME/.dotfiles/bin:$HOME/.local/bin:$PATH" XDG_CONFIG_HOME="$HOME/.config"; exec lazygit',
+          },
+        },
+      },
+    }
+    if lerr ~= nil then error(lerr, 0) end
+  end,
+}
+
+rex.bind("ctrl+alt+l", "toggle_lazygit")
 
 rex.action {
   name  = "navigate",
