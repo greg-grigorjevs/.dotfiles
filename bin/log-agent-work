@@ -18,6 +18,9 @@ SECTION_HEADER = "## Agent Work"
 ENTRY_RE = re.compile(r"^- (?:<span[^>]*>)?\*\*\d{2}:\d{2}\*\*")
 TICKET_RE = re.compile(r"\b(ZBX(?:NEXT)?-\d+)\b", re.IGNORECASE)
 HEADING_RE = re.compile(r"^#{1,2} ")
+GROUP_HEADING_RE = re.compile(r"^#### (.+)$")
+TAG_RE = re.compile(r"</?(?:span|em)(?:\s[^>]*)?>")
+LINK_RE = re.compile(r"^\[([^\]]+)\]\([^)]+\)$")
 
 COLOR_DOTFILES = "#bb9af7"
 COLOR_OTHER = "#ff9e64"
@@ -86,24 +89,50 @@ def write_lines_atomic(note_path: Path, lines: List[str]) -> None:
         raise
 
 
-def format_context(context: Optional[str]) -> str:
-    if not context:
-        return ""
+def normalize_group_key(raw_heading: str) -> str:
+    text = TAG_RE.sub("", raw_heading).strip()
+    m = LINK_RE.match(text)
+    if m:
+        text = m.group(1).strip()
+    return text.lower()
+
+
+def format_group_heading(context: Optional[str]) -> Tuple[str, str]:
+    """Return (normalized_key, formatted_markdown_heading)."""
+    if not context or not context.strip():
+        return "general", "#### general\n"
     cleaned = context.strip()
     match = TICKET_RE.search(cleaned)
     if match:
         ticket_key = match.group(1).upper()
-        return f" [{cleaned}](zbx-hub://open/{ticket_key})"
+        return cleaned.lower(), f"#### [{cleaned}](zbx-hub://open/{ticket_key})\n"
     color = COLOR_DOTFILES if cleaned.lower().startswith(("dotfiles", ".dotfiles")) else COLOR_OTHER
-    return f' <span style="color:{color}">[{cleaned}]</span>'
+    return cleaned.lower(), f'#### <span style="color:{color}">{cleaned}</span>\n'
+
+
+def find_group_bounds(
+    lines: List[str], section_start: int, section_end: int, target_key: str
+) -> Optional[Tuple[int, int]]:
+    """Return (group_header_idx, group_end_idx_exclusive) for a matching #### group."""
+    i = section_start + 1
+    while i < section_end:
+        m = GROUP_HEADING_RE.match(lines[i].rstrip("\n"))
+        if m:
+            if normalize_group_key(m.group(1)) == target_key:
+                j = i + 1
+                while j < section_end and not GROUP_HEADING_RE.match(lines[j].rstrip("\n")):
+                    j += 1
+                return i, j
+        i += 1
+    return None
 
 
 def cmd_add(note_path: Path, args: argparse.Namespace) -> int:
     time_str = args.time or datetime.datetime.now().strftime("%H:%M")
-    context_part = format_context(args.context)
+    group_key, group_heading = format_group_heading(args.context)
     entry_lines = [
         f'- **{time_str}** '
-        f'<span style="color:{COLOR_SUMMARY}">**{args.summary.strip()}**</span>{context_part}\n'
+        f'<span style="color:{COLOR_SUMMARY}">**{args.summary.strip()}**</span>\n'
     ]
     for note in args.note or []:
         cleaned = note.strip()
@@ -119,20 +148,34 @@ def cmd_add(note_path: Path, args: argparse.Namespace) -> int:
                 lines[-1] += "\n"
             if lines[-1].strip() != "":
                 lines.append("\n")
-        lines.append(f"{SECTION_HEADER}\n")
+        lines.append(f"{SECTION_HEADER}\n\n")
+        lines.append(group_heading)
         lines.extend(entry_lines)
     else:
-        insert_at = end_idx
-        while insert_at > header_idx + 1 and lines[insert_at - 1].strip() == "":
-            insert_at -= 1
-        if insert_at > header_idx + 1:
-            if not lines[insert_at - 1].endswith("\n"):
-                lines[insert_at - 1] += "\n"
-            entry_lines.insert(0, "\n")
-        lines[insert_at:insert_at] = entry_lines
+        group = find_group_bounds(lines, header_idx, end_idx, group_key)
+        if group is not None:
+            grp_start, grp_end = group
+            insert_at = grp_end
+            while insert_at > grp_start + 1 and lines[insert_at - 1].strip() == "":
+                insert_at -= 1
+            if insert_at > grp_start + 1:
+                if not lines[insert_at - 1].endswith("\n"):
+                    lines[insert_at - 1] += "\n"
+                entry_lines.insert(0, "\n")
+            lines[insert_at:insert_at] = entry_lines
+        else:
+            insert_at = end_idx
+            while insert_at > header_idx + 1 and lines[insert_at - 1].strip() == "":
+                insert_at -= 1
+            block = [group_heading, *entry_lines]
+            if insert_at > header_idx:
+                if not lines[insert_at - 1].endswith("\n"):
+                    lines[insert_at - 1] += "\n"
+                block.insert(0, "\n")
+            lines[insert_at:insert_at] = block
 
     write_lines_atomic(note_path, lines)
-    print(f"Logged to {note_path}:")
+    print(f"Logged to {note_path} ({group_key}):")
     for line in entry_lines:
         print(line, end="")
     return 0

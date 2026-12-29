@@ -41,6 +41,16 @@ fn heading_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"^#{1,2} ").expect("valid heading regex"))
 }
 
+fn group_heading_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^#### (.+)$").expect("valid group heading regex"))
+}
+
+fn markdown_link_label_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^\[([^\]]+)\]\([^)]+\)$").expect("valid link label regex"))
+}
+
 fn linked_context_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
@@ -158,6 +168,7 @@ fn parse_entry_header(date: &str, line: &str) -> Option<(AgentLogEntry, Vec<Stri
 
 pub fn parse_daily_note(date: &str, content: &str) -> Vec<(Vec<String>, AgentLogEntry)> {
     let mut in_section = false;
+    let mut current_group: Option<String> = None;
     let mut results: Vec<(Vec<String>, AgentLogEntry)> = Vec::new();
 
     for raw_line in content.lines() {
@@ -171,7 +182,27 @@ pub fn parse_daily_note(date: &str, content: &str) -> Vec<(Vec<String>, AgentLog
         if heading_re().is_match(trimmed_end) {
             break;
         }
-        if let Some((entry, keys)) = parse_entry_header(date, trimmed_end) {
+        if let Some(caps) = group_heading_re().captures(trimmed_end) {
+            let cleaned = strip_html_tags(caps.get(1).map(|m| m.as_str()).unwrap_or(""));
+            let label = cleaned.trim();
+            let group = markdown_link_label_re()
+                .captures(label)
+                .and_then(|c| c.get(1).map(|m| m.as_str().trim().to_string()))
+                .unwrap_or_else(|| label.to_string());
+            current_group = if group.is_empty() { None } else { Some(group) };
+            continue;
+        }
+        if let Some((mut entry, mut keys)) = parse_entry_header(date, trimmed_end) {
+            if entry.context.is_none() {
+                if let Some(ref group) = current_group {
+                    entry.context = Some(group.clone());
+                    for k in extract_all_keys(group) {
+                        if !keys.contains(&k) {
+                            keys.push(k);
+                        }
+                    }
+                }
+            }
             results.push((keys, entry));
             continue;
         }
