@@ -203,6 +203,29 @@
       home-config = { config, lib, pkgs, ... }:
         let
           link = rel: config.lib.file.mkOutOfStoreSymlink "${homeDir}/.dotfiles/${rel}";
+          homeSyncScript = pkgs.writeShellScript "nix-home-sync" ''
+            set -euo pipefail
+            repo="${homeDir}/.dotfiles"
+            git="${pkgs.git}/bin/git"
+
+            before=$("$git" -C "$repo" rev-parse HEAD)
+            if ! "$git" -C "$repo" pull --ff-only --quiet; then
+              echo "$(date '+%Y-%m-%d %H:%M:%S') git pull --ff-only failed; skipping switch"
+              exit 0
+            fi
+            after=$("$git" -C "$repo" rev-parse HEAD)
+
+            if [ "$before" = "$after" ]; then
+              exit 0
+            fi
+
+            if ! "$git" -C "$repo" diff --name-only "$before" "$after" | /usr/bin/grep -qE '^nix/(flake\.nix|flake\.lock)$'; then
+              exit 0
+            fi
+
+            echo "$(date '+%Y-%m-%d %H:%M:%S') nix inputs changed ($before -> $after); running home-manager switch"
+            exec "${homeDir}/.nix-profile/bin/home-manager" switch --flake "$repo/nix#default" --impure
+          '';
         in
         {
           home = {
@@ -351,6 +374,22 @@
             };
 
             starship.enable = true;
+          };
+
+          launchd.agents.nix-home-sync = {
+            enable = true;
+            config = {
+              ProgramArguments = [ "${homeSyncScript}" ];
+              StartInterval = 3600;
+              RunAtLoad = false;
+              EnvironmentVariables = {
+                HOME = homeDir;
+                USER = user;
+                PATH = "${homeDir}/.nix-profile/bin:/nix/var/nix/profiles/default/bin:/usr/bin:/bin:/usr/sbin:/sbin";
+              };
+              StandardOutPath = "${homeDir}/Library/Logs/nix-home-sync.log";
+              StandardErrorPath = "${homeDir}/Library/Logs/nix-home-sync.log";
+            };
           };
         };
     in
