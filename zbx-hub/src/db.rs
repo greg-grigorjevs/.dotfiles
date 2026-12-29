@@ -44,6 +44,7 @@ pub fn open_db(db_path: &Path) -> Result<Connection, String> {
           affected_versions_json TEXT,
           is_assigned INTEGER NOT NULL,
           is_watched INTEGER NOT NULL,
+          created_at TEXT,
           updated_at TEXT NOT NULL,
           details_updated_at TEXT,
           description TEXT NOT NULL,
@@ -79,7 +80,7 @@ pub fn open_db(db_path: &Path) -> Result<Connection, String> {
     )
     .map_err(|e| format!("failed to initialize database schema: {e}"))?;
 
-    let (has_attachments_col, has_affected_versions_col): (bool, bool) = {
+    let (has_attachments_col, has_affected_versions_col, has_created_at_col): (bool, bool, bool) = {
         let mut stmt = conn
             .prepare("PRAGMA table_info(tickets)")
             .map_err(|e| format!("failed to inspect tickets schema: {e}"))?;
@@ -88,15 +89,18 @@ pub fn open_db(db_path: &Path) -> Result<Connection, String> {
             .map_err(|e| format!("failed to read tickets columns: {e}"))?;
         let mut has_attachments = false;
         let mut has_affected_versions = false;
+        let mut has_created_at = false;
         for col in cols {
             let name = col.map_err(|e| format!("column read failed: {e}"))?;
             if name == "attachments_json" {
                 has_attachments = true;
             } else if name == "affected_versions_json" {
                 has_affected_versions = true;
+            } else if name == "created_at" {
+                has_created_at = true;
             }
         }
-        (has_attachments, has_affected_versions)
+        (has_attachments, has_affected_versions, has_created_at)
     };
     if !has_attachments_col {
         conn.execute("ALTER TABLE tickets ADD COLUMN attachments_json TEXT", [])
@@ -108,6 +112,10 @@ pub fn open_db(db_path: &Path) -> Result<Connection, String> {
             [],
         )
         .map_err(|e| format!("failed to add affected_versions_json column: {e}"))?;
+    }
+    if !has_created_at_col {
+        conn.execute("ALTER TABLE tickets ADD COLUMN created_at TEXT", [])
+            .map_err(|e| format!("failed to add created_at column: {e}"))?;
     }
 
     let has_last_interacted_col: bool = {
@@ -233,7 +241,7 @@ pub fn get_tickets(db: &Connection) -> Result<Vec<Ticket>, String> {
             "SELECT key, summary, status, issue_type, priority, assignee,
                     fix_versions_json, is_assigned, is_watched, updated_at,
                     details_updated_at, description, comments_json, changelog_json,
-                    attachments_json, synced_at, affected_versions_json
+                    attachments_json, synced_at, affected_versions_json, created_at
              FROM tickets",
         )
         .map_err(|e| format!("get_tickets prepare failed: {e}"))?;
@@ -248,6 +256,7 @@ pub fn get_tickets(db: &Connection) -> Result<Vec<Ticket>, String> {
             let changelog_json: String = row.get(13)?;
             let attachments_json: Option<String> = row.get(14)?;
             let affected_versions_json: Option<String> = row.get(16)?;
+            let created_at: Option<String> = row.get(17)?;
 
             Ok(Ticket {
                 key: row.get(0)?,
@@ -263,6 +272,7 @@ pub fn get_tickets(db: &Connection) -> Result<Vec<Ticket>, String> {
                     .unwrap_or_default(),
                 is_assigned: is_assigned == 1,
                 is_watched: is_watched == 1,
+                created_at: created_at.unwrap_or_default(),
                 updated_at: row.get(9)?,
                 // Force a one-time detail re-fetch for legacy rows missing attachments_json
                 // so they pick up both attachments and full untruncated comment bodies.
@@ -303,8 +313,8 @@ pub fn upsert_tickets(
                   key, summary, status, issue_type, priority, assignee,
                   fix_versions_json, is_assigned, is_watched, updated_at,
                   details_updated_at, description, comments_json, changelog_json,
-                  attachments_json, synced_at, affected_versions_json
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+                  attachments_json, synced_at, affected_versions_json, created_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
                 ON CONFLICT(key) DO UPDATE SET
                   summary = excluded.summary,
                   status = excluded.status,
@@ -321,7 +331,8 @@ pub fn upsert_tickets(
                   changelog_json = excluded.changelog_json,
                   attachments_json = excluded.attachments_json,
                   synced_at = excluded.synced_at,
-                  affected_versions_json = excluded.affected_versions_json",
+                  affected_versions_json = excluded.affected_versions_json,
+                  created_at = excluded.created_at",
             )
             .map_err(|e| format!("upsert prepare failed: {e}"))?;
 
@@ -369,6 +380,7 @@ pub fn upsert_tickets(
                     attachments_json,
                     ticket.synced_at,
                     affected_json,
+                    ticket.created_at,
                 ])
                 .map_err(|e| format!("upsert_ticket execute failed: {e}"))?;
 
@@ -669,6 +681,7 @@ mod tests {
             affected_versions: vec!["6.0".to_string()],
             is_assigned: true,
             is_watched: false,
+            created_at: "2026-12-10T08:00:00.000+0200".to_string(),
             updated_at: updated_at.to_string(),
             details_updated_at: Some(updated_at.to_string()),
             description: "Details".to_string(),

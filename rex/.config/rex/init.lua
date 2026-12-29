@@ -645,8 +645,9 @@ rex.action {
     end
 
     local mode = (args and args.mode) or "toggle"
-    if hub_id and mode ~= "focus" and ctx.session_id == hub_id then
-      switch_to_last_session(ctx.session_id)
+    local current_session_id = ctx.session_id or session_mru.focused_session_id()
+    if hub_id and mode ~= "focus" and current_session_id == hub_id then
+      switch_to_last_session(current_session_id)
       return
     end
 
@@ -670,8 +671,8 @@ rex.action {
       hub_id = created.session_id
     end
 
-    if ctx.session_id then
-      session_mru.touch(ctx.session_id)
+    if current_session_id and current_session_id ~= hub_id then
+      session_mru.touch(current_session_id)
     end
     session_mru.touch(hub_id)
     rex.client.queue("session.select", { session_id = hub_id })

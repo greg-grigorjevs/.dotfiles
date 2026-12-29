@@ -293,37 +293,6 @@ pub fn render_task_detail(
         .map(|l| count_wrapped_lines(std::slice::from_ref(l), header_text_width).clamp(1, 3))
         .unwrap_or(0);
 
-    // summary + meta line + optional versions line + tab bar line + bottom border
-    let header_height = summary_lines + version_lines + 3;
-
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(header_height.min(inner.height)),
-            Constraint::Min(0),
-        ])
-        .split(inner);
-
-    let header_block = Block::default()
-        .borders(Borders::BOTTOM)
-        .border_style(Style::default().fg(theme::BORDER))
-        .padding(Padding::horizontal(1));
-    let header_inner = header_block.inner(chunks[0]);
-    frame.render_widget(header_block, chunks[0]);
-
-    let header_rows = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(summary_lines.min(header_inner.height)),
-            Constraint::Length(1),
-            Constraint::Length(version_lines),
-            Constraint::Length(1),
-        ])
-        .split(header_inner);
-
-    frame.render_widget(summary_para, header_rows[0]);
-
-    // Metadata line
     let mut meta_spans: Vec<Span<'static>> = Vec::new();
     let status_text = if task.status_changed {
         if let Some(prev) = &task.previous_seen_status {
@@ -403,7 +372,56 @@ pub fn render_task_detail(
             Style::default().fg(theme::ORANGE),
         ));
     }
-    frame.render_widget(Paragraph::new(Line::from(meta_spans)), header_rows[1]);
+    if let Some(created_at) = task
+        .ticket
+        .as_ref()
+        .map(|t| t.created_at.as_str())
+        .filter(|s| !s.is_empty())
+    {
+        let short_date = created_at.get(..10).unwrap_or(created_at);
+        meta_spans.push(Span::raw("  "));
+        meta_spans.push(Span::styled(
+            format!("created {short_date}"),
+            Style::default().fg(theme::DIM),
+        ));
+    }
+    let meta_line = Line::from(meta_spans);
+    let meta_lines =
+        count_wrapped_lines(std::slice::from_ref(&meta_line), header_text_width).clamp(1, 3);
+
+    // summary + meta lines + optional versions line + tab bar line + bottom border
+    let header_height = summary_lines + meta_lines + version_lines + 2;
+
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(header_height.min(inner.height)),
+            Constraint::Min(0),
+        ])
+        .split(inner);
+
+    let header_block = Block::default()
+        .borders(Borders::BOTTOM)
+        .border_style(Style::default().fg(theme::BORDER))
+        .padding(Padding::horizontal(1));
+    let header_inner = header_block.inner(chunks[0]);
+    frame.render_widget(header_block, chunks[0]);
+
+    let header_rows = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(summary_lines.min(header_inner.height)),
+            Constraint::Length(meta_lines),
+            Constraint::Length(version_lines),
+            Constraint::Length(1),
+        ])
+        .split(header_inner);
+
+    frame.render_widget(summary_para, header_rows[0]);
+    frame.render_widget(
+        Paragraph::new(meta_line).wrap(Wrap { trim: false }),
+        header_rows[1],
+    );
 
     if let Some(line) = versions_line {
         frame.render_widget(Paragraph::new(line).wrap(Wrap { trim: false }), header_rows[2]);

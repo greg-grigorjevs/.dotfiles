@@ -2209,6 +2209,7 @@ mod tests {
             affected_versions: vec!["6.0".to_string(), "7.0".to_string()],
             is_assigned: true,
             is_watched: false,
+            created_at: "2026-12-10T10:00:00.000+0200".to_string(),
             updated_at: "2026-12-18T10:00:00.000+0200".to_string(),
             details_updated_at: Some("2026-12-18T10:00:00.000+0200".to_string()),
             description: "Detailed description of the problem.".to_string(),
@@ -2362,6 +2363,10 @@ mod tests {
                     assert!(
                         text.contains("Affected versions: 6.0, 7.0"),
                         "missing Affected versions in header on {tab:?}"
+                    );
+                    assert!(
+                        text.contains("created 2026-12-10"),
+                        "missing created date in header on {tab:?}"
                     );
                     let fix_pos = text.find("Fix versions:").unwrap();
                     let tab_pos = text.find("[1] Overview").unwrap();

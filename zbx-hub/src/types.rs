@@ -305,6 +305,8 @@ pub struct Ticket {
     pub affected_versions: Vec<String>,
     pub is_assigned: bool,
     pub is_watched: bool,
+    #[serde(default)]
+    pub created_at: String,
     pub updated_at: String,
     pub details_updated_at: Option<String>,
     pub description: String,

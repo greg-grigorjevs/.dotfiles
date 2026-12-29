@@ -110,6 +110,7 @@ struct SearchHit {
     assignee: String,
     fix_versions: Vec<String>,
     affected_versions: Vec<String>,
+    created_at: String,
     updated_at: String,
     is_assigned: bool,
     is_watched: bool,
@@ -148,7 +149,7 @@ fn run_jql_search(
             .append_pair("jql", jql)
             .append_pair(
                 "fields",
-                "summary,status,issuetype,priority,assignee,fixVersions,versions,updated",
+                "summary,status,issuetype,priority,assignee,fixVersions,versions,created,updated",
             )
             .append_pair("startAt", &start_at.to_string())
             .append_pair("maxResults", "100");
@@ -223,6 +224,7 @@ fn parse_search_hit(
         },
         fix_versions,
         affected_versions,
+        created_at: as_str(fields.and_then(|f| f.get("created"))).to_string(),
         updated_at: as_str(fields.and_then(|f| f.get("updated"))).to_string(),
         is_assigned,
         is_watched,
@@ -429,6 +431,7 @@ pub fn collect_jira_tickets(
                     affected_versions: hit.affected_versions.clone(),
                     is_assigned: hit.is_assigned,
                     is_watched: hit.is_watched,
+                    created_at: hit.created_at.clone(),
                     updated_at: hit.updated_at.clone(),
                     synced_at: now,
                     ..existing.clone()
@@ -463,6 +466,7 @@ pub fn collect_jira_tickets(
                     affected_versions: hit.affected_versions.clone(),
                     is_assigned: hit.is_assigned,
                     is_watched: hit.is_watched,
+                    created_at: hit.created_at.clone(),
                     updated_at: hit.updated_at.clone(),
                     details_updated_at: Some(hit.updated_at.clone()),
                     description,
@@ -485,6 +489,7 @@ pub fn collect_jira_tickets(
                     affected_versions: hit.affected_versions.clone(),
                     is_assigned: hit.is_assigned,
                     is_watched: hit.is_watched,
+                    created_at: hit.created_at.clone(),
                     updated_at: hit.updated_at.clone(),
                     details_updated_at: existing.and_then(|e| e.details_updated_at.clone()),
                     description: existing.map(|e| e.description.clone()).unwrap_or_default(),
