@@ -241,6 +241,7 @@ impl CachedPreview {
 
 pub struct AppState {
     pub snapshot: HubSnapshot,
+    pub current_user: String,
     pub query: String,
     pub search_focused: bool,
     pub filter_mode: FilterMode,
@@ -275,6 +276,7 @@ impl AppState {
         let initial_key = snapshot.tasks.first().map(|t| t.key.clone());
         Self {
             snapshot,
+            current_user: String::new(),
             query: String::new(),
             search_focused: false,
             filter_mode: FilterMode::All,
@@ -548,6 +550,7 @@ pub fn render(frame: &mut Frame, state: &mut AppState) {
         &tasks,
         selected_idx,
         &mut state.list_state,
+        &state.current_user,
     );
 
     let inline_media = if state.active_tab == DetailTab::Overview && !state.attachment_picker_open {
@@ -2008,6 +2011,7 @@ pub fn run_tui(
 ) -> Result<(), String> {
     let initial = build_snapshot(db, config)?;
     let mut state = AppState::new(initial);
+    state.current_user = config.jira_user.clone();
     state.agent_log_cache.refresh(&config.obsidian_vault);
     if let Some(persisted) = load_ui_state(db) {
         state.apply_persisted_state(persisted);

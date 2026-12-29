@@ -5,7 +5,7 @@ use ratatui::widgets::{Block, BorderType, Borders, List, ListItem, ListState, Pa
 use ratatui::Frame;
 use unicode_width::UnicodeWidthStr;
 
-use crate::types::TaskRecord;
+use crate::types::{TaskRecord, TicketRelation};
 use crate::ui::format::{
     agent_state_color, ci_summary_badge, pr_summary_badge, task_marker, truncate, truncate_width,
 };
@@ -28,6 +28,7 @@ pub fn render_task_list(
     tasks: &[TaskRecord],
     selected_idx: Option<usize>,
     list_state: &mut ListState,
+    current_user: &str,
 ) -> Rect {
     let block = Block::default()
         .borders(Borders::ALL)
@@ -163,8 +164,29 @@ pub fn render_task_list(
                 line1_right.push(Span::raw(" "));
             }
 
-            let left_w = spans_width(&line1_left);
             let right_w = spans_width(&line1_right);
+            if !task.assignee.is_empty() {
+                let left_w = spans_width(&line1_left);
+                let reserve = if right_w > 0 { right_w + 2 } else { 2 };
+                let avail = row_width.saturating_sub(left_w).saturating_sub(reserve);
+                if avail >= 4 {
+                    let is_self = task.relations.contains(&TicketRelation::Assigned)
+                        || (!current_user.is_empty()
+                            && task.assignee.eq_ignore_ascii_case(current_user));
+                    let assignee_color = if is_self {
+                        theme::CYAN
+                    } else {
+                        theme::PURPLE
+                    };
+                    line1_left.push(Span::raw(" "));
+                    line1_left.push(Span::styled(
+                        truncate_width(&format!("@{}", task.assignee), avail.min(19)),
+                        Style::default().fg(assignee_color),
+                    ));
+                }
+            }
+
+            let left_w = spans_width(&line1_left);
             let mut line1_spans = line1_left;
             if row_width > left_w + right_w {
                 line1_spans.push(Span::raw(" ".repeat(row_width - left_w - right_w)));
