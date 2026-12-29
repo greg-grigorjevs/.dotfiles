@@ -31,8 +31,8 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::actions::{
     close_task_session, ensure_attachment_preview_image, focus_task_workspace,
-    load_supported_versions, open_app_for_task, open_attachment, open_external_url,
-    open_lazygit_for_task,
+    load_supported_versions, open_app_for_task, open_attachment, open_lazygit_for_task,
+    open_or_focus_url,
     run_zb_worktree_versions, worktree_version_options, AttachmentOpenMode,
 };
 use crate::agent_log::{AgentLogCache, AgentLogEntry};
@@ -1805,8 +1805,12 @@ fn handle_key_event(
                 let url = task.jira_url.clone();
                 let key = task.key.clone();
                 spawn_task_action(tx, false, move || {
-                    open_external_url(&url)?;
-                    Ok(format!("Opened {key} in browser"))
+                    let focused = open_or_focus_url(&url)?;
+                    Ok(if focused {
+                        format!("Focused {key} tab")
+                    } else {
+                        format!("Opened {key} in browser")
+                    })
                 });
             }
         }
@@ -1845,8 +1849,12 @@ fn handle_key_event(
                     let Some(pr) = task.pull_requests.first() else {
                         return Err(format!("No open PR for {}", task.key));
                     };
-                    open_external_url(&pr.url)?;
-                    Ok(format!("Opened PR #{}", pr.id))
+                    let focused = open_or_focus_url(&pr.url)?;
+                    Ok(if focused {
+                        format!("Focused PR #{} tab", pr.id)
+                    } else {
+                        format!("Opened PR #{}", pr.id)
+                    })
                 });
             }
         }

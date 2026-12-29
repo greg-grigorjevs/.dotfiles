@@ -177,6 +177,56 @@ pub fn select_worktree(task: &TaskRecord, version_index: usize) -> Option<&Workt
     task.worktrees.get(idx)
 }
 
+pub fn tab_match_prefix(url: &str) -> String {
+    let trimmed = url.trim().trim_end_matches('/');
+    if trimmed.contains("/pull-requests/") {
+        if let Some(base) = trimmed.strip_suffix("/overview") {
+            return base.to_string();
+        }
+    }
+    trimmed.to_string()
+}
+
+pub fn local_ui_url_for_worktree(worktree_path: &str) -> Option<String> {
+    let canonical = std::fs::canonicalize(worktree_path)
+        .ok()
+        .unwrap_or_else(|| PathBuf::from(worktree_path));
+    let checkout = canonical.file_name()?.to_str()?;
+    if checkout.is_empty() {
+        return None;
+    }
+    Some(format!("http://localhost/branches/{checkout}/ui"))
+}
+
+#[cfg(target_os = "macos")]
+extern "C" {
+    fn zbx_focus_chrome_tab(prefix: *const std::ffi::c_char) -> std::ffi::c_int;
+}
+
+#[cfg(target_os = "macos")]
+fn focus_existing_browser_tab(prefix: &str) -> bool {
+    let Ok(c_prefix) = std::ffi::CString::new(prefix) else {
+        return false;
+    };
+    unsafe { zbx_focus_chrome_tab(c_prefix.as_ptr()) != 0 }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn focus_existing_browser_tab(_prefix: &str) -> bool {
+    false
+}
+
+/// Focuses an existing matching browser tab if found; otherwise opens `url`.
+/// Returns `Ok(true)` if an existing tab was focused, `Ok(false)` if newly opened.
+pub fn open_or_focus_url(url: &str) -> Result<bool, String> {
+    let prefix = tab_match_prefix(url);
+    if !prefix.is_empty() && focus_existing_browser_tab(&prefix) {
+        return Ok(true);
+    }
+    open_external_url(url)?;
+    Ok(false)
+}
+
 pub fn open_external_url(url: &str) -> Result<(), String> {
     let output = Command::new("open")
         .arg(url)
@@ -237,6 +287,14 @@ pub fn open_app_for_task(task: &TaskRecord, version_index: usize) -> Result<Stri
     let Some(wt) = select_worktree(task, version_index) else {
         return Err(format!("No local worktree for {}", task.key));
     };
+    if let Some(url) = local_ui_url_for_worktree(&wt.path) {
+        let focused = open_or_focus_url(&url)?;
+        return Ok(if focused {
+            format!("Focused {} UI tab", wt.branch)
+        } else {
+            format!("Opened app for {}", wt.branch)
+        });
+    }
     let output = Command::new("zb")
         .arg("o")
         .current_dir(&wt.path)
@@ -431,7 +489,30 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{normalize_version_series, parse_zbx_conf_versions, worktree_version_options};
+    use super::{
+        local_ui_url_for_worktree, normalize_version_series, parse_zbx_conf_versions,
+        tab_match_prefix, worktree_version_options,
+    };
+
+    #[test]
+    fn normalizes_tab_match_prefixes() {
+        assert_eq!(
+            tab_match_prefix("https://support.zabbix.com/browse/ZBX-12345/"),
+            "https://support.zabbix.com/browse/ZBX-12345"
+        );
+        assert_eq!(
+            tab_match_prefix("https://git.zabbix.com/projects/ZBX/repos/zabbix/pull-requests/999/overview"),
+            "https://git.zabbix.com/projects/ZBX/repos/zabbix/pull-requests/999"
+        );
+        assert_eq!(
+            tab_match_prefix("http://localhost/branches/ZBX-12345-8.0/ui/"),
+            "http://localhost/branches/ZBX-12345-8.0/ui"
+        );
+        assert_eq!(
+            local_ui_url_for_worktree("/tmp/branches/ZBX-12345-8.0"),
+            Some("http://localhost/branches/ZBX-12345-8.0/ui".to_string())
+        );
+    }
 
     #[test]
     fn parses_zbx_conf_supported_versions() {
