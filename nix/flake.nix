@@ -357,18 +357,12 @@
     {
       darwinConfigurations."default" = nix-darwin.lib.darwinSystem {
         inherit system;
-        modules = [
-          configuration
-          home-manager.darwinModules.home-manager
-          {
-            home-manager = {
-              useGlobalPkgs = true;
-              useUserPackages = false;
-              backupFileExtension = "backup";
-              users.${user} = home-config;
-            };
-          }
-        ];
+        modules = [ configuration ];
+      };
+
+      homeConfigurations."default" = home-manager.lib.homeManagerConfiguration {
+        pkgs = nixpkgs.legacyPackages.${system};
+        modules = [ home-config ];
       };
 
       # Expose the package set for convenience.

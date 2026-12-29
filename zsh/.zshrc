@@ -51,9 +51,19 @@ alias kanataoff="tmux kill-session -t kanata"
 alias kanatacheck="kanata --cfg ~/.dotfiles/kmonad/kanata.kbd --check"
 
 alias kanatarestart="kanataoff && kanataon"
-alias nixrebuild="sudo /run/current-system/sw/bin/darwin-rebuild switch --flake ~/.dotfiles/nix#default --impure"
 
 # Functions
+nixrebuild() {
+    local full=0
+    if [[ "${1-}" == "--full" ]]; then
+        full=1
+        shift
+    fi
+    if (( full )); then
+        sudo /run/current-system/sw/bin/darwin-rebuild switch --flake ~/.dotfiles/nix#default --impure || return $?
+    fi
+    home-manager switch --flake ~/.dotfiles/nix#default --impure "$@"
+}
 macrebuild() {
     local root
     root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
