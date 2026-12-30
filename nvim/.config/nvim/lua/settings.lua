@@ -64,8 +64,10 @@ vim.opt.formatoptions:remove { "c", "r", "o" }
 vim.o.termguicolors = true
 
 -- Colorschemes config
+vim.cmd('colorscheme tokyonight-night')
+
 -- gruvbox-baby config, order is important
-local colors = require("gruvbox-baby.colors").config()
+--[[ local colors = require("gruvbox-baby.colors").config()
 vim.g.gruvbox_baby_highlights = {
   TelescopeSelection = { fg = colors.orange },
   -- Flash highlight groups
@@ -75,7 +77,6 @@ vim.g.gruvbox_baby_highlights = {
   -- GitSignsAdd = { fg = colors.light_blue },
   GitSignsChange = { fg = colors.bright_yellow },
   GitSignsDelete = { fg = colors.red },
-  --[[ FlashLabel = { bg = colors.bright_yellow, fg = colors.dark }, ]]
   FlashLabel = { bg = colors.milk, fg = colors.dark },
 
   ["@keyword.directive.markdown"] = { fg = colors.blue_gray },
@@ -93,10 +94,8 @@ vim.g.gruvbox_baby_highlights = {
 vim.g.gruvbox_baby_background_color = "dark"
 vim.g.gruvbox_baby_function_style = "NONE"
 -- vim.g.gruvbox_baby_keyword_style = "NONE"
---[[ vim.g.gruvbox_baby_comment_style = "italic" ]]
---[[ vim.g.gruvbox_baby_telescope_theme = 0 ]]
 vim.g.gruvbox_baby_use_original_palette = 1
-vim.cmd('colorscheme gruvbox-baby')
+vim.cmd('colorscheme gruvbox-baby') ]]
 
 --gruvbox-material config
 vim.g.gruvbox_material_foreground = "original"

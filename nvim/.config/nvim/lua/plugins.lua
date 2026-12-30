@@ -30,11 +30,11 @@ vim.g.db_ui_icons = vim.g.db_ui_icons or {
 local plugins = {
 
   -- Colorschemes,
-  'luisiacc/gruvbox-baby',
+  { 'luisiacc/gruvbox-baby', lazy = true },
   { 'sainnhe/gruvbox-material', lazy = true },
   { 'ellisonleao/gruvbox.nvim', lazy = true },
   { 'rebelot/kanagawa.nvim', lazy = true },
-  { 'folke/tokyonight.nvim', lazy = true },
+  { 'folke/tokyonight.nvim', priority = 1000 },
   { 'marko-cerovac/material.nvim', lazy = true },
   { 'Mofiqul/vscode.nvim', lazy = true },
   { "olimorris/onedarkpro.nvim", lazy = true },
