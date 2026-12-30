@@ -1007,6 +1007,45 @@ rex.action {
 rex.bind("ctrl+tab", "session_picker")
 
 rex.action {
+  name  = "file_picker",
+  title = "Open Pasted File in Neovim",
+  run   = function(ctx, args)
+    local view = rex.session.view {}
+    local target_block = ctx.block_id
+    if not target_block and view and view.active_window_id then
+      for _, w in ipairs(view.windows or {}) do
+        if w.window_id == view.active_window_id then
+          target_block = w.focused_block_id
+          break
+        end
+      end
+    end
+    if not target_block then return end
+
+    local win_id = view and view.active_window_id
+    if not win_id then return end
+
+    local cwd = block_cwd(target_block) or os.getenv("HOME") or "/"
+    local home = os.getenv("HOME")
+    local _, lerr = rex.session.new_layer {
+      window_id = win_id,
+      bounds = { 0.1, 0.1, 0.8, 0.8 },
+      focus = true,
+      layout = rex.layout.block {
+        flavor = "com.superlogical.terminal.shell",
+        label = "file_picker",
+        options = {
+          command = { home .. "/.dotfiles/bin/rex-file-picker", target_block, cwd },
+        },
+      },
+    }
+    if lerr ~= nil then error(lerr, 0) end
+  end,
+}
+
+rex.bind("ctrl+a>e", "file_picker")
+
+rex.action {
   name  = "close_all_sessions",
   title = "Close All Sessions…",
   run   = function(ctx, args)

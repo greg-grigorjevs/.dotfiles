@@ -1,0 +1,137 @@
+#!/bin/bash
+set -euo pipefail
+
+export PATH="$HOME/.nix-profile/bin:/opt/homebrew/bin:/usr/local/bin:$HOME/.dotfiles/bin:$HOME/.local/bin:$PATH"
+
+block_id=${1:-${REX_BLOCK:-}}
+cwd=${2:-$PWD}
+
+rex=""
+if [[ -n ${REX_BIN_DIR:-} && -x "${REX_BIN_DIR}/rex" ]]; then
+    rex="${REX_BIN_DIR}/rex"
+elif command -v rex >/dev/null 2>&1; then
+    rex=$(command -v rex)
+else
+    rex="/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"
+fi
+
+capture_args=(capture --format=vt --unwrap)
+if [[ -n "$block_id" ]]; then
+    capture_args+=(-b "$block_id")
+fi
+
+list=$(
+    "$rex" "${capture_args[@]}" 2>/dev/null | python3 -c '
+import os, re, sys
+from urllib.parse import unquote
+
+cwd = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1] else ""
+home = os.path.expanduser("~")
+raw = sys.stdin.read()
+
+# Preserve OSC 8 hyperlink targets inline before stripping ANSI escapes.
+raw = re.sub(r"\x1b\]8;[^;\x07\x1b]*;([^\x07\x1b]*)(?:\x07|\x1b\\)", r" \1 ", raw)
+# Strip remaining OSC sequences and CSI sequences.
+clean = re.sub(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)", "", raw)
+clean = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", clean)
+clean = re.sub(r"\x1b[@-Z\\-_]", "", clean)
+
+# Match file:// URLs, ~/ paths, and absolute / paths.
+pattern = re.compile(
+    r"(?:file://[^\s\x22\x27<>\[\]()]+|(?<![A-Za-z0-9._-])(?:~/|/)[^\s\x22\x27<>\[\]()]+)"
+)
+
+def parse_candidate(token):
+    token = token.rstrip(".,;:")
+    if not token:
+        return None
+    line = ""
+    if token.startswith("file://"):
+        token = re.sub(r"^file://(?:localhost)?", "", token)
+        if "#" in token:
+            token, frag = token.split("#", 1)
+            m = re.match(r"^L?(\d+)", frag)
+            if m:
+                line = m.group(1)
+        token = unquote(token)
+    elif "#" in token:
+        base, frag = token.split("#", 1)
+        m = re.match(r"^L?(\d+)", frag)
+        if m:
+            token = base
+            line = m.group(1)
+    if not line:
+        m = re.match(r"^(.*?):(\d+)(?::\d+)?$", token)
+        if m and m.group(1):
+            token, line = m.group(1), m.group(2)
+    if token.startswith("~/"):
+        token = os.path.expanduser(token)
+    if not token.startswith("/"):
+        return None
+    # Strip trailing punctuation that can cling to pasted paths in prose.
+    token = token.rstrip(".,;:")
+    if len(token) < 2:
+        return None
+    return token, line
+
+def display_path(path, line):
+    shown = path
+    if cwd and (path == cwd or path.startswith(cwd.rstrip("/") + "/")):
+        shown = os.path.relpath(path, cwd)
+    elif home and (path == home or path.startswith(home.rstrip("/") + "/")):
+        shown = "~/" + os.path.relpath(path, home)
+    d, b = os.path.split(shown)
+    if d:
+        formatted = f"\x1b[2m{d}/\x1b[0m{b}"
+    else:
+        formatted = b
+    if line:
+        formatted += f"\x1b[33m:{line}\x1b[0m"
+    return formatted
+
+seen = set()
+results = []
+for m in reversed(list(pattern.finditer(clean))):
+    parsed = parse_candidate(m.group(0))
+    if not parsed:
+        continue
+    path, line = parsed
+    abspath = os.path.abspath(path)
+    if abspath in seen:
+        continue
+    if not os.path.isfile(abspath):
+        continue
+    seen.add(abspath)
+    results.append((display_path(abspath, line), abspath, line))
+
+for disp, abspath, line in results:
+    sys.stdout.write(f"{disp}\t{abspath}\t{line}\n")
+' "$cwd"
+)
+
+if [[ -z "${list:-}" ]]; then
+    printf 'No existing file paths found in pane scrollback.\n'
+    read -r -n 1 -s -p 'Press any key to close...' || true
+    exit 0
+fi
+
+selection=$(
+    printf '%s\n' "$list" | fzf \
+        --ansi \
+        --delimiter='\t' \
+        --with-nth=1 \
+        --prompt='Open File > ' \
+        --layout=reverse \
+        --info=inline \
+        --height=100% \
+        --no-sort
+) || true
+
+if [[ -z "${selection:-}" ]]; then
+    exit 0
+fi
+
+IFS=$'\t' read -r _display selected_file selected_line <<< "$selection"
+if [[ -n "${selected_file:-}" ]]; then
+    exec "$HOME/.dotfiles/bin/rex-nvim-open" "$selected_file" "${selected_line:-}"
+fi

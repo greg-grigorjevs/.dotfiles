@@ -35,8 +35,35 @@ if [[ -n "$line" ]]; then
 fi
 nvim_cmd+=("$file")
 
+open_and_focus() {
+    local target_session=${1:-}
+    local out win_id app_client
+    if [[ -n "$target_session" ]]; then
+        out=$("$rex" window new "$tab_label" -s "$target_session" -c "$tab_dir" --focus --json -- "${nvim_cmd[@]}")
+    else
+        out=$("$rex" window new "$tab_label" -c "$tab_dir" --focus --json -- "${nvim_cmd[@]}")
+        target_session=$("$rex" whoami --json 2>/dev/null | "$jq" -r '.session_id // empty' || true)
+    fi
+    win_id=$(printf '%s\n' "$out" | "$jq" -r '.window_id // .window.window_id // empty')
+    if [[ -z "$win_id" ]]; then
+        return 0
+    fi
+    if [[ -n "$target_session" ]]; then
+        "$rex" focus -s "$target_session" "$win_id" >/dev/null 2>&1 || true
+        app_client=$("$rex" client ls -s "$target_session" --json 2>/dev/null | "$jq" -r '
+            [.clients[]? | select(.info.kind == "app") | .client_id][0] // empty
+        ' || true)
+        if [[ -n "$app_client" ]]; then
+            "$rex" -C "$app_client" do session.select "session_id=$target_session" "window_id=$win_id" >/dev/null 2>&1 || true
+        else
+            "$rex" do session.select "session_id=$target_session" "window_id=$win_id" >/dev/null 2>&1 || true
+        fi
+    fi
+}
+
 if [[ -n ${REX_BLOCK:-} ]]; then
-    exec "$rex" window new "$tab_label" -c "$tab_dir" -- "${nvim_cmd[@]}"
+    open_and_focus ""
+    exit 0
 fi
 
 session_id=$(
@@ -52,7 +79,8 @@ if [[ -z "$session_id" ]]; then
 fi
 
 if [[ -n "$session_id" ]]; then
-    exec "$rex" window new "$tab_label" -s "$session_id" -c "$tab_dir" -- "${nvim_cmd[@]}"
+    open_and_focus "$session_id"
+    exit 0
 fi
 
 exec "$rex" new "$tab_label" -c "$tab_dir" -- "${nvim_cmd[@]}"
