@@ -64,7 +64,7 @@ vim.opt.formatoptions:remove { "c", "r", "o" }
 vim.o.termguicolors = true
 
 -- Colorschemes config
-vim.cmd('colorscheme tokyonight-night')
+vim.cmd('colorscheme rex-tokyo-night')
 
 -- gruvbox-baby config, order is important
 --[[ local colors = require("gruvbox-baby.colors").config()
