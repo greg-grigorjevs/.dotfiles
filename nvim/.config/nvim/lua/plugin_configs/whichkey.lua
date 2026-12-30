@@ -46,6 +46,7 @@ return {
       { "<leader>fa",  function() require('fff').find_files() end,                                  desc = "Find Files" },
       { "<leader>fb",  function() Snacks.picker.buffers({ sort_lastused = true }) end,              desc = "Buffers" },
       { "<leader>fc",  function() Snacks.picker.command_history() end,                              desc = "Command History" },
+      { "<leader>fC",  function() Snacks.picker.colorschemes() end,                                 desc = "Colorschemes" },
       { "<leader>fd",  function() require('dap').list_breakpoints(true) end,                        desc = "Debugging Breakpoints" },
       { "<leader>fs",  function() require('fff').live_grep() end,                                   desc = "Grep Search" },
       { "<leader>fS",  function() require('fff').live_grep({ grep = { modes = { 'regex' } } }) end, desc = "Regex Grep" },
