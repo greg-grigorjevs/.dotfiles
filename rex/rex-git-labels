@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+rex_bin=""
+for candidate in \
+  "${REX_BIN_DIR:-}/rex" \
+  "$HOME/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex" \
+  "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"
+do
+  if [ -x "$candidate" ]; then
+    rex_bin="$candidate"
+    break
+  fi
+done
+[ -n "$rex_bin" ] || exit 1
+exec "$rex_bin" do --all --autostart=false "$HOME/.config/rex/git-labels.lua"
