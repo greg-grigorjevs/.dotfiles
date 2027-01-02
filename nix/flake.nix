@@ -273,6 +273,7 @@
               ".config/herdr/config.toml".source = link "herdr/.config/herdr/config.toml";
               ".config/kitty".source = link "kitty/.config/kitty";
               ".config/lazygit".source = link "lazygit/.config/lazygit";
+              ".config/nomouse/settings.json".source = link "nomouse/.config/nomouse/settings.json";
               ".config/nvim".source = link "nvim/.config/nvim";
               ".config/opencode".source = link "opencode";
               ".config/rex".source = link "rex/.config/rex";

@@ -1,0 +1,298 @@
+{
+  "appSwitcherBindings" : [
+    {
+      "hotkey" : {
+        "carbonModifiers" : 6912,
+        "keyCode" : 4
+      },
+      "id" : "B2000000-0000-0000-0000-000000000001",
+      "label" : "Google Chrome",
+      "matchers" : [
+        "Google Chrome"
+      ]
+    },
+    {
+      "hotkey" : {
+        "carbonModifiers" : 6912,
+        "keyCode" : 46
+      },
+      "id" : "B2000000-0000-0000-0000-000000000002",
+      "label" : "Music",
+      "matchers" : [
+        "Music"
+      ]
+    },
+    {
+      "hotkey" : {
+        "carbonModifiers" : 6912,
+        "keyCode" : 8
+      },
+      "id" : "B2000000-0000-0000-0000-000000000003",
+      "label" : "Microsoft Teams",
+      "matchers" : [
+        "Microsoft Teams"
+      ]
+    },
+    {
+      "hotkey" : {
+        "carbonModifiers" : 6912,
+        "keyCode" : 2
+      },
+      "id" : "B2000000-0000-0000-0000-000000000005",
+      "label" : "kitty",
+      "matchers" : [
+        "kitty"
+      ]
+    },
+    {
+      "hotkey" : {
+        "carbonModifiers" : 6912,
+        "keyCode" : 31
+      },
+      "id" : "B2000000-0000-0000-0000-000000000006",
+      "label" : "Obsidian",
+      "matchers" : [
+        "Obsidian"
+      ]
+    },
+    {
+      "hotkey" : {
+        "carbonModifiers" : 6912,
+        "keyCode" : 17
+      },
+      "id" : "5C890F69-7AB7-4206-89DD-1FA6855D557D",
+      "label" : "Rex",
+      "matchers" : [
+        "com.superlogical.rex"
+      ]
+    }
+  ],
+  "appSwitcherEnabled" : true,
+  "badgeOpacity" : 1,
+  "badgeSize" : "normal",
+  "chromeQuickKeysEnabled" : true,
+  "continuousMode" : false,
+  "cycleScrollAreaHotkey" : {
+    "carbonModifiers" : 6144,
+    "keyCode" : 2
+  },
+  "cycleScrollAreaPreviousHotkey" : {
+    "carbonModifiers" : 6144,
+    "keyCode" : 32
+  },
+  "excludedScrollApps" : [
+
+  ],
+  "focusInputHotkey" : {
+    "carbonModifiers" : 6912,
+    "keyCode" : 34
+  },
+  "fullPageScrollDownHotkey" : {
+    "carbonModifiers" : 4608,
+    "keyCode" : 2
+  },
+  "fullPageScrollUpHotkey" : {
+    "carbonModifiers" : 4608,
+    "keyCode" : 32
+  },
+  "globalScrollEnabled" : true,
+  "hintCharacters" : "sadfjklewcmpgh",
+  "hotkey" : {
+    "carbonModifiers" : 6912,
+    "keyCode" : 1
+  },
+  "inputHintCharacters" : "htsnldwb",
+  "inputJumpBehavior" : "hints",
+  "keepCursorInPlace" : true,
+  "labelStyle" : {
+    "anchor" : "topLeft",
+    "backgroundBottomColor" : {
+      "a" : 1,
+      "b" : 0.96,
+      "g" : 0.92,
+      "r" : 0.89
+    },
+    "badgeOpacity" : 1,
+    "borderColor" : {
+      "a" : 1,
+      "b" : 0.22,
+      "g" : 0.14,
+      "r" : 0.1
+    },
+    "borderOpacity" : 0.18,
+    "borderWidth" : 0,
+    "cornerRadius" : 11,
+    "dimmedOpacity" : 0.22,
+    "fontDesign" : "monospaced",
+    "fontSize" : 12,
+    "fontWeight" : "bold",
+    "frostOpacity" : 0.30000000000000004,
+    "glassOpacity" : 0.8,
+    "glassStyle" : "clear",
+    "highlightBorderOpacity" : 0.8500000000000001,
+    "highlightBorderWidth" : 1.5,
+    "highlightColor" : {
+      "a" : 1,
+      "b" : 0.96,
+      "g" : 0.48,
+      "r" : 0.18
+    },
+    "highlightFillOpacity" : 0.15000000000000002,
+    "horizontalPadding" : 6.5,
+    "letterSpacing" : 0,
+    "matchedTextColor" : {
+      "a" : 1,
+      "b" : 0.28,
+      "g" : 0.16,
+      "r" : 0.1
+    },
+    "matchedTextOpacity" : 0.32,
+    "materialThickness" : "ultraThin",
+    "offsetX" : -2,
+    "offsetY" : -2,
+    "rippleColor" : {
+      "a" : 0.9,
+      "b" : 0.96,
+      "g" : 0.48,
+      "r" : 0.18
+    },
+    "shadowOpacity" : 0,
+    "shadowRadius" : 4,
+    "shadowYOffset" : 1.5,
+    "shape" : "capsule",
+    "solidOpacity" : 0.96,
+    "textCase" : "uppercase",
+    "textColor" : {
+      "a" : 1,
+      "b" : 0.28,
+      "g" : 0.16,
+      "r" : 0.1
+    },
+    "textOpacity" : 0.92,
+    "textShadowOpacity" : 0,
+    "textShadowRadius" : 1,
+    "tintColor" : {
+      "a" : 1,
+      "b" : 1,
+      "g" : 0.97,
+      "r" : 0.95
+    },
+    "tintOpacity" : 0.30000000000000004,
+    "unmatchedStyle" : "hide",
+    "useAdaptiveTextColor" : true,
+    "useBackgroundGradient" : true,
+    "useSystemAccent" : false,
+    "useTint" : false,
+    "verticalPadding" : 3
+  },
+  "perAppScrollMultipliers" : {
+    "net.kovidgoyal.kitty" : 0.7
+  },
+  "quickScrollKeysEnabled" : false,
+  "scanDock" : false,
+  "scanMenuBar" : false,
+  "screenshotWindowHotkey" : {
+    "carbonModifiers" : 768,
+    "keyCode" : 26
+  },
+  "scrollDownHotkey" : {
+    "carbonModifiers" : 4096,
+    "keyCode" : 2
+  },
+  "scrollHotkeysSchemaVersion" : 2,
+  "scrollStepSize" : "medium",
+  "scrollUpHotkey" : {
+    "carbonModifiers" : 4096,
+    "keyCode" : 32
+  },
+  "showClickRipple" : true,
+  "showStatusHUD" : true,
+  "showTargetHighlight" : true,
+  "theme" : "frost",
+  "windowHotkeys" : {
+    "applyLayout" : {
+      "carbonModifiers" : 4352,
+      "keyCode" : 2
+    },
+    "bottomLeft" : {
+      "carbonModifiers" : 4352,
+      "keyCode" : 44
+    },
+    "center" : {
+      "carbonModifiers" : 4352,
+      "keyCode" : 38
+    },
+    "center80" : {
+      "carbonModifiers" : 4352,
+      "keyCode" : 36
+    },
+    "compact" : {
+      "carbonModifiers" : 4352,
+      "keyCode" : 46
+    },
+    "grow" : {
+      "carbonModifiers" : 4352,
+      "keyCode" : 24
+    },
+    "hideOtherApps" : {
+      "carbonModifiers" : 4352,
+      "keyCode" : 0
+    },
+    "leftHalf" : {
+      "carbonModifiers" : 4352,
+      "keyCode" : 4
+    },
+    "leftTwoThirdsOrThreeQuarters" : {
+      "carbonModifiers" : 4352,
+      "keyCode" : 11
+    },
+    "maximize" : {
+      "carbonModifiers" : 4352,
+      "keyCode" : 40
+    },
+    "nudgeDown" : {
+      "carbonModifiers" : 4352,
+      "keyCode" : 125
+    },
+    "nudgeLeft" : {
+      "carbonModifiers" : 4352,
+      "keyCode" : 123
+    },
+    "nudgeRight" : {
+      "carbonModifiers" : 4352,
+      "keyCode" : 124
+    },
+    "nudgeUp" : {
+      "carbonModifiers" : 4352,
+      "keyCode" : 126
+    },
+    "restore" : {
+      "carbonModifiers" : 4352,
+      "keyCode" : 51
+    },
+    "rightHalf" : {
+      "carbonModifiers" : 4352,
+      "keyCode" : 37
+    },
+    "shrink" : {
+      "carbonModifiers" : 4352,
+      "keyCode" : 27
+    }
+  },
+  "windowHotkeysSchemaVersion" : 3,
+  "windowLayoutRules" : [
+    {
+      "appMatcher" : "Google Chrome",
+      "id" : "A1000000-0000-0000-0000-000000000001",
+      "placement" : "rightHalf",
+      "screenName" : "Built-in Retina Display"
+    },
+    {
+      "appMatcher" : "kitty",
+      "id" : "A1000000-0000-0000-0000-000000000002",
+      "placement" : "leftHalf",
+      "screenName" : "Built-in Retina Display"
+    }
+  ],
+  "windowManagementEnabled" : true
+}
