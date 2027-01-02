@@ -274,7 +274,10 @@ rex.bind("cmd+right", "pane.send_key", { key = "end" })
 -- =============================================================================
 -- Custom commands (migrated from Herdr)
 -- =============================================================================
-local git_info = require("git_info")
+local ok_git, git_info = pcall(require, "git_info")
+if not ok_git then
+  git_info = nil
+end
 local VIM_NAMES = { nvim = true, vim = true, view = true, nvimdiff = true, vimdiff = true }
 local session_mru = require("session_mru")
 
@@ -638,7 +641,7 @@ rex.action {
     local listed = rex.call("session.list")
     local hub_id = nil
     for _, s in ipairs((listed and listed.sessions) or {}) do
-      if git_info.strip_label_suffix(s.label or "") == "zbx-hub" then
+      if (git_info and git_info.strip_label_suffix(s.label or "") or (s.label or "")) == "zbx-hub" then
         hub_id = s.session_id
         break
       end
@@ -839,7 +842,7 @@ rex.action {
 
     if not picker_cache then
       seen_receipts = session_mru.read_seen_receipts()
-      host_id = git_info.local_host_id()
+      host_id = git_info and git_info.local_host_id() or nil
     end
 
     for _, s in ipairs(listed.sessions) do
@@ -868,11 +871,13 @@ rex.action {
           tabs_str, panes_str = session_mru.count_tabs_panes(v)
           status_str = session_mru.session_best_status(v, s.session_id, seen_receipts) or ""
 
-          local primary = git_info.session_primary_block(v)
-          if primary and (not host_id or primary.host_id == host_id) then
-            cwd = git_info.block_cwd(s.session_id, primary.block_id)
-            if cwd then
-              table.insert(cwds, cwd)
+          if git_info then
+            local primary = git_info.session_primary_block(v)
+            if primary and (not host_id or primary.host_id == host_id) then
+              cwd = git_info.block_cwd(s.session_id, primary.block_id)
+              if cwd then
+                table.insert(cwds, cwd)
+              end
             end
           end
         end
@@ -880,7 +885,7 @@ rex.action {
 
       table.insert(entries, {
         id = s.session_id,
-        title = (prefix .. git_info.strip_label_suffix(label)):gsub("[\t\r\n]+", " "),
+        title = (prefix .. (git_info and git_info.strip_label_suffix(label) or label)):gsub("[\t\r\n]+", " "),
         tabs = tabs_str,
         panes = panes_str,
         status = status_str,
@@ -895,7 +900,7 @@ rex.action {
     })
 
     local git_by_cwd = nil
-    if not picker_cache then
+    if git_info and not picker_cache then
       git_by_cwd = git_info.read_cache()
       if not git_by_cwd then
         git_by_cwd = git_info.fetch_many(cwds, 0.25)
@@ -921,7 +926,7 @@ rex.action {
     local w_title, w_git, w_tabs, w_panes = utf8_width(h_title), 0, 0, 0
     for _, e in ipairs(entries) do
       if e.git == nil then
-        local subtitle = e.cwd and git_by_cwd and git_info.format_picker_subtitle(git_by_cwd[e.cwd]) or ""
+        local subtitle = (git_info and e.cwd and git_by_cwd and git_info.format_picker_subtitle(git_by_cwd[e.cwd])) or ""
         e.git = (subtitle or ""):gsub("[\t\r\n]+", " ")
       end
       if e.git ~= "" then has_git = true end

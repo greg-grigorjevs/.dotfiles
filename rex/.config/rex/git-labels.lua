@@ -1,7 +1,10 @@
 local cfg_dir = (os.getenv("XDG_CONFIG_HOME") or (os.getenv("HOME") .. "/.config")) .. "/rex"
 package.path = cfg_dir .. "/?.lua" .. (package.path ~= "" and (";" .. package.path) or "")
 
-local git_info = require("git_info")
+local ok_git, git_info = pcall(require, "git_info")
+if not ok_git then
+  git_info = nil
+end
 local session_mru = require("session_mru")
 
 local last_focused_sid = nil
@@ -34,7 +37,7 @@ local function sync_session_order(sessions, views_by_sid)
     local status = session_mru.session_best_status(v, s.session_id, seen_receipts)
     local tabs_str, panes_str = session_mru.count_tabs_panes(v)
     local cwd = session_cwd[s.session_id]
-    local git_sub = (cwd and git_cache[cwd] and git_info.format_picker_subtitle(git_cache[cwd])) or ""
+    local git_sub = (git_info and cwd and git_cache[cwd] and git_info.format_picker_subtitle(git_cache[cwd])) or ""
     picker_by_sid[s.session_id] = {
       tabs = tabs_str,
       panes = panes_str,
@@ -101,7 +104,7 @@ end
 
 local state = {}
 local pending_timers = {}
-local local_host_id = git_info.local_host_id()
+local local_host_id = git_info and git_info.local_host_id() or nil
 local consecutive_errors = 0
 
 local scope = rex.args.once and "session" or "all"
@@ -124,7 +127,7 @@ local function resolve_base(sid, current_label)
      and current_label:sub(-#st.last_suffix) == st.last_suffix then
     stripped = current_label:sub(1, #current_label - #st.last_suffix)
   else
-    stripped = git_info.strip_label_suffix(current_label)
+    stripped = git_info and git_info.strip_label_suffix(current_label) or current_label
   end
 
   local base = stripped:match("^%s*(.-)%s*$") or ""
@@ -134,7 +137,7 @@ local function resolve_base(sid, current_label)
 end
 
 local function update_sessions(target_sid)
-  if not local_host_id then
+  if git_info and not local_host_id then
     local_host_id = git_info.local_host_id()
   end
 
@@ -186,12 +189,14 @@ local function update_sessions(target_sid)
     if v then
       views_by_sid[t.session_id] = v
       local current_label = v.label or t.label or ""
-      local primary = git_info.session_primary_block(v)
       local cwd = nil
-      if primary and (not local_host_id or primary.host_id == local_host_id) then
-        cwd = git_info.block_cwd(t.session_id, primary.block_id)
-        if cwd then
-          table.insert(cwds, cwd)
+      if git_info then
+        local primary = git_info.session_primary_block(v)
+        if primary and (not local_host_id or primary.host_id == local_host_id) then
+          cwd = git_info.block_cwd(t.session_id, primary.block_id)
+          if cwd then
+            table.insert(cwds, cwd)
+          end
         end
       end
       session_cwd[t.session_id] = cwd
@@ -203,39 +208,41 @@ local function update_sessions(target_sid)
     end
   end
 
-  local git_by_cwd = git_info.fetch_many(cwds, 2)
+  if git_info then
+    local git_by_cwd = git_info.fetch_many(cwds, 2)
 
-  if target_sid == nil then
-    local next_cache = {}
-    for _, cwd in ipairs(cwds) do
-      next_cache[cwd] = git_by_cwd[cwd] or false
+    if target_sid == nil then
+      local next_cache = {}
+      for _, cwd in ipairs(cwds) do
+        next_cache[cwd] = git_by_cwd[cwd] or false
+      end
+      git_cache = next_cache
+    else
+      for _, cwd in ipairs(cwds) do
+        git_cache[cwd] = git_by_cwd[cwd] or false
+      end
     end
-    git_cache = next_cache
-  else
-    for _, cwd in ipairs(cwds) do
-      git_cache[cwd] = git_by_cwd[cwd] or false
-    end
-  end
-  git_info.write_cache(git_cache)
+    git_info.write_cache(git_cache)
 
-  for _, entry in ipairs(resolved) do
-    local base = resolve_base(entry.session_id, entry.current_label)
-    if base ~= "" then
-      local suffix = entry.cwd and git_info.format_label_suffix(git_by_cwd[entry.cwd], base) or ""
-      local new_label = git_info.apply_label(base, suffix)
-      state[entry.session_id] = {
-        base = base,
-        last_written = new_label,
-        last_suffix = suffix,
-      }
-      if new_label ~= entry.current_label then
-        local _, serr = rex.session.set_label {
-          session_id = entry.session_id,
-          label = new_label,
+    for _, entry in ipairs(resolved) do
+      local base = resolve_base(entry.session_id, entry.current_label)
+      if base ~= "" then
+        local suffix = entry.cwd and git_info.format_label_suffix(git_by_cwd[entry.cwd], base) or ""
+        local new_label = git_info.apply_label(base, suffix)
+        state[entry.session_id] = {
+          base = base,
+          last_written = new_label,
+          last_suffix = suffix,
         }
-        if serr ~= nil then
-          rex.log("warn", "set_label failed for " .. entry.session_id .. ": " .. tostring(serr))
-          state[entry.session_id].last_written = entry.current_label
+        if new_label ~= entry.current_label then
+          local _, serr = rex.session.set_label {
+            session_id = entry.session_id,
+            label = new_label,
+          }
+          if serr ~= nil then
+            rex.log("warn", "set_label failed for " .. entry.session_id .. ": " .. tostring(serr))
+            state[entry.session_id].last_written = entry.current_label
+          end
         end
       end
     end
